@@ -1,9 +1,9 @@
 ZZPlug @VER@
 ==========
 
-A small, zero-configuration USB stack for the MNT ZZ9000 (AmigaOS 3.1 or
-newer, 68020 or better). Put a USB 2.0 hub on the ZZ9000's USB port, plug
-your devices into it, and they work:
+A small, zero-configuration USB stack for the MNT ZZ9000 and the A314
+(AmigaOS 3.1 or newer, 68020 or better). Put a USB 2.0 hub on the ZZ9000's
+USB port, or plug into the A314's Raspberry Pi, and your devices work:
 
   mice         the pointer and buttons; the wheel and side buttons as
                NewMouse events
@@ -36,6 +36,16 @@ Using it, from a Shell:
   ZZPlug DIAG [ALL]        the ZZ9000 firmware's USB diagnostic page
   ZZPlug DUMP              record a device ZZPlug does not know yet, for
                            a bug report (or Record a device... in ZZPlugPrefs)
+
+A314 (new in 0.9): ZZPlug also uses the USB devices plugged into the
+Raspberry Pi of an A314 (or a TF4060), through the Pi's usbhw service
+(A314 1.3 or newer; tfpi 1.5 on a TF4060), in place of Poseidon's
+a314usb.device. They show up next to the ZZ9000's, under their own heading,
+and need no hub. ZZPlug uses the A314 when a314.device is already in memory.
+If your startup loads it after ZZPlug starts, make ZZPlug open it itself:
+  SetEnv ZZPlug.a314 on
+  Copy ENV:ZZPlug.a314 ENVARC:
+Tested so far with a mouse on an A1200's clockport A314.
 
 Games that read the joystick hardware directly (most WHDLoad games) don't see
 a USB pad; programs that ask lowlevel.library do.

@@ -1,14 +1,16 @@
 # <img src="docs/zzplug-icon-small.png" alt="" width="72" align="right"> ZZPlug
 
-A small, zero-configuration USB stack for the **MNT ZZ9000** in an Amiga
-(AmigaOS 3.1 or newer). Put a USB 2.0 hub on the ZZ9000's USB port, plug
-your devices into the hub, and they work: there is nothing to set up first.
-Mice, keyboards and game pads need the hub; USB sticks can also go straight
-into the ZZ9000's port.
+A small, zero-configuration USB stack for the **MNT ZZ9000** and the
+**A314** in an Amiga (AmigaOS 3.1 or newer). Put a USB 2.0 hub on the
+ZZ9000's USB port, plug your devices into the hub, and they work: there is
+nothing to set up first. Mice, keyboards and game pads need the hub; USB
+sticks can also go straight into the ZZ9000's port. On an A314, plug the
+devices into its Raspberry Pi instead (new in 0.9). Both can be used at
+once.
 
-ZZPlug talks to the ZZ9000 firmware's USB proxy directly and does the USB
-host work itself: port resets, enumeration, hubs, then a driver for each kind
-of device. It says in plain words what it found, and what is wrong when
+ZZPlug talks to the ZZ9000 firmware's USB proxy directly, and to the A314
+Pi's USB bridge, and does the USB host work itself: port resets,
+enumeration, hubs, then a driver for each kind of device. It says in plain words what it found, and what is wrong when
 something doesn't work.
 
 ## ZZPlugPrefs
@@ -50,7 +52,7 @@ driver for it yet.
 ZZPlug can't share the port with another USB stack. If one is running on the
 ZZ9000's port, ZZPlug says so and does not start.
 
-**A314 USB bridge (new, not yet tried on real hardware).** ZZPlug can also
+**A314 USB bridge (new in 0.9, tested with a mouse on an A1200).** ZZPlug can also
 use the USB devices plugged into the Raspberry Pi of an A314, or of a
 TerribleFire TF4060, through the Pi's `usbhw` service (the A314 project's USB
 bridge). It runs next to the ZZ9000's port. Devices from both show up in one

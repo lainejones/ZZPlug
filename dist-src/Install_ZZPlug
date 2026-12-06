@@ -17,8 +17,9 @@
     (abort "ZZPlug needs a 68020 or better."))
 
 (set mode
-    (askchoice (prompt "ZZPlug @VER@ - USB on the MNT ZZ9000\n\n"
-                       "ZZPlug drives the ZZ9000's USB port: mice, keyboards, game pads, "
+    (askchoice (prompt "ZZPlug @VER@ - USB on the MNT ZZ9000 and the A314\n\n"
+                       "ZZPlug drives the ZZ9000's USB port, and the USB port of an A314's "
+                       "Raspberry Pi: mice, keyboards, game pads, "
                        "USB sticks and hubs, with nothing to set up first. ZZPlugPrefs "
                        "shows what is plugged in and sets the game pads' buttons.\n\n"
                        "What do you want to do?")
@@ -146,8 +147,9 @@
 (message "ZZPlug @VER@ is installed and running.\n\n"
          "ZZPlug is in C:, ZZPlugPrefs in SYS:Prefs, the test tools and the README in "
          toolsdir ".\n\n"
-         "Mice, keyboards and game pads need a USB 2.0 hub between them and the "
-         "ZZ9000; USB sticks can also go straight into its port. "
+         "On the ZZ9000, mice, keyboards and game pads need a USB 2.0 hub between "
+         "them and the card; USB sticks can also go straight into its port. "
          "A hub that was plugged in when the Amiga was switched on is found only "
-         "after you unplug it and plug it in again.")
+         "after you unplug it and plug it in again.\n\n"
+         "On an A314, the Pi needs the usbhw service (A314 1.3 or newer).")
 (exit (quiet))
