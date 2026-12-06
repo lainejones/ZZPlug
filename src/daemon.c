@@ -68,8 +68,10 @@ struct drv {
 };
 static int npads;
 
-static struct zzp_mailbox *MB;
-static struct zzp_transport T;
+static struct zzp_mailbox *MB;         /* the ZZ9000, or NULL */
+static struct zzp_a314 *A3;            /* the A314 USB bridge, or NULL */
+static struct zzp_transport TM, TA;    /* their transports */
+static int rootM = -1, rootA = -1;     /* their roots on the bus */
 static struct zzp_bus B;
 static struct drv D[MAXDRV];
 static int ND;
@@ -267,11 +269,19 @@ static void ep_xfer(struct drv *d, struct zzp_xfer *x, uint8_t *buf, uint32_t le
     x->len = len;
 }
 
+/* the periodic endpoint calls of the transport the driver's device is on */
+static int drv_periodic(struct drv *d, int op, struct zzp_xfer *x)
+{
+    struct zzp_transport *t = zzp_transport_of(&B, &B.dev[d->dev]);
+    if (!t->periodic) return XS_UNSUPPORTED;
+    return t->periodic(t->ctx, op, x, d->interval, generation);
+}
+
 static int arm(struct drv *d)
 {
     struct zzp_xfer x;
     ep_xfer(d, &x, NULL, d->maxpkt);
-    return T.periodic(T.ctx, PO_ARM, &x, d->interval, generation);
+    return drv_periodic(d, PO_ARM, &x);
 }
 
 static void release_all(void)
@@ -290,7 +300,7 @@ static void stop_all(void)
     int i;
     for (i = 0; i < ND; i++) {
         ep_xfer(&D[i], &x, NULL, D[i].maxpkt);
-        T.periodic(T.ctx, PO_STOP, &x, D[i].interval, generation);
+        drv_periodic(&D[i], PO_STOP, &x);
     }
 }
 
@@ -390,7 +400,10 @@ static void write_env(void)
     if (!f) return;
     int i;
     static const char *const kind[] = { "", "mouse", "keyboard", "hub", "game pad", "recording" };
-    fprintf(f, "ZZPlug is running (ZZ9000 USB, Zorro %d, protocol v2)\n", MB->zorro);
+    fprintf(f, "ZZPlug is running");
+    if (MB) fprintf(f, " (ZZ9000 USB, Zorro %d, protocol v2)", MB->zorro);
+    if (A3 && A3->connected) fprintf(f, " (A314 USB bridge)");
+    fputc('\n', f);
     zzp_print_tree(f, &B, 1);
     for (i = 0; i < ND; i++) {
         struct drv *d = &D[i];
@@ -424,11 +437,17 @@ static void write_env(void)
             fputc('\n', f);
         }
     }
-    fprintf(f, "  USB interrupts: %lu\n", (unsigned long)mb_irq_count(MB));
-    if (MB->fwup_waits)
-        fprintf(f, "  paused for ZZFwUpdate: %lu times\n", (unsigned long)MB->fwup_waits);
+    if (MB) {
+        fprintf(f, "  USB interrupts: %lu\n", (unsigned long)mb_irq_count(MB));
+        if (MB->fwup_waits)
+            fprintf(f, "  paused for ZZFwUpdate: %lu times\n", (unsigned long)MB->fwup_waits);
+    }
+    if (A3)
+        fprintf(f, "  A314 bridge: %s; %lu requests, %lu replies, %lu late, %lu waiting on the Pi, %lu streams lost\n",
+                A3->connected ? "connected" : A3->why, (unsigned long)A3->sent, (unsigned long)A3->replies,
+                (unsigned long)A3->late, (unsigned long)a3_pending(A3), (unsigned long)A3->lost);
     write_sticks(f);
-    if (B.kicked) fprintf(f, "  (the port looked empty at start; a port reset found the device)\n");
+    if (rootM >= 0 && B.root[rootM].kicked) fprintf(f, "  (the port looked empty at start; a port reset found the device)\n");
     fclose(f);
 }
 
@@ -509,7 +528,7 @@ static void poll_endpoints(void)
         struct drv *d = &D[i];
         if (d->stopped) continue;
         ep_xfer(d, &x, buf, d->maxpkt > sizeof(buf) ? sizeof(buf) : d->maxpkt);
-        r = T.periodic(T.ctx, PO_REAP, &x, d->interval, generation);
+        r = drv_periodic(d, PO_REAP, &x);
         if (r == XS_NAK) { d->naks++; continue; }
         d->last = r;
         if (r == XS_STALE) { rescan_wanted = 1; return; }
@@ -539,7 +558,7 @@ static void poll_endpoints(void)
              * this rescan the whole bus over and over, which once froze an
              * A4000 (GL850G hub, 2026-11-25): stop polling it instead. */
             ep_xfer(d, &x, NULL, d->maxpkt);
-            T.periodic(T.ctx, PO_STOP, &x, d->interval, generation);
+            drv_periodic(d, PO_STOP, &x);
             d->stopped = 1;
             if (d->kind == DRV_MOUSE) inject(ev, zzp_mouse_release(&d->m, ev));
             if (d->kind == DRV_KBD) inject(ev, zzp_kbd_release(&d->k, ev));
@@ -594,7 +613,9 @@ static void dev_status(int i, char *s)
         const struct drv *d = &D[k];
         if (d->dev != i) continue;
         if (s[0]) strcat(s, ", ");
-        if (d->kind == DRV_HUB) sprintf(s + strlen(s), "hub, %d ports", u->hub_ports);
+        if (d->kind == DRV_HUB && u->parent < 0 && zzp_transport_of(&B, u)->root_addr)
+            sprintf(s + strlen(s), "the Pi's USB, %d ports", u->hub_ports);
+        else if (d->kind == DRV_HUB) sprintf(s + strlen(s), "hub, %d ports", u->hub_ports);
         else if (d->kind == DRV_MOUSE && d->m.full)
             sprintf(s + strlen(s), "mouse, %d buttons%s, working", d->m.map.nbuttons > 5 ? 5 : d->m.map.nbuttons,
                     d->m.map.wheel.present ? (d->m.map.pan.present ? ", wheel, tilt" : ", wheel") : "");
@@ -616,15 +637,28 @@ static void dev_status(int i, char *s)
     if (!s[0]) { kind_of(u, kind); sprintf(s, "%s - ZZPlug has no driver for it yet", kind); }
 }
 
-static void list_dev(struct sbuf *b, int i)
+static void list_dev(struct sbuf *b, int i, int indent)
 {
     const struct zzp_dev *u = &B.dev[i];
     char st[200];
     int k;
     dev_status(i, st);
-    bput(b, "%d\t%d\t%s\t%s\n", i, u->depth, u->product[0] ? u->product : (u->vid ? "(no name)" : "a device"), st);
+    bput(b, "%d\t%d\t%s\t%s\n", i, u->depth + indent, u->product[0] ? u->product : (u->vid ? "(no name)" : "a device"), st);
     for (k = 0; k < B.ndev; k++)
-        if (B.dev[k].used && B.dev[k].parent == i) list_dev(b, k);
+        if (B.dev[k].used && B.dev[k].parent == i) list_dev(b, k, indent);
+}
+
+/* ZZPlugPrefs' list: with more than one root, each under a heading of its
+ * own ("-1" lines cannot be picked), so every device shows where it is */
+static void list_all(struct sbuf *b)
+{
+    int r, k, heads = B.nroot > 1;
+    for (r = 0; r < B.nroot; r++) {
+        if (heads) bput(b, "-1\t0\t%s\t\n", zzp_root_label(B.root[r].t));
+        for (k = 0; k < B.ndev; k++)
+            if (B.dev[k].used && B.dev[k].root == r && B.dev[k].parent < 0) list_dev(b, k, heads);
+        if (B.root[r].note[0]) bput(b, "-1\t%d\t%s\t\n", heads, B.root[r].note);
+    }
 }
 
 static void detail_dev(struct sbuf *b, int i)
@@ -637,14 +671,22 @@ static void detail_dev(struct sbuf *b, int i)
     u = &B.dev[i];
     bput(b, "%s\n", u->product[0] ? u->product : "(no name)");
     if (u->manufacturer[0]) bput(b, "Made by %s\n", u->manufacturer);
-    if (u->parent < 0) bput(b, "Plugged into the ZZ9000\n");
-    else bput(b, "Port %d of %s\n", u->port, B.dev[(int)u->parent].product[0] ? B.dev[(int)u->parent].product : "a hub");
-    if (!u->ok) bput(b, "Problem: %s\n", u->note[0] ? u->note : "it could not be read");
-    if (!u->vid) return;
-    kind_of(u, kind);
-    bput(b, "Kind: %s\n", kind);
-    bput(b, "ID %04X:%04X, USB %x.%02x\n", u->vid, u->pid, u->bcd_usb >> 8, u->bcd_usb & 0xff);
-    bput(b, "Runs at %s\n", zzp_speed_name(u->speed));
+    {
+        const struct zzp_transport *t = zzp_transport_of(&B, u);
+        if (t->root_addr && u->parent < 0) bput(b, "The A314 USB bridge: the USB ports of the Raspberry Pi\n");
+        else if (t->remote && u->parent >= 0 && B.dev[(int)u->parent].parent < 0)
+            bput(b, "Plugged into the Raspberry Pi (A314 USB bridge, port %d)\n", u->port);
+        else if (u->parent < 0) bput(b, "Plugged into the %s\n", zzp_root_name(t));
+        else bput(b, "Port %d of %s%s%s%s\n", u->port, B.dev[(int)u->parent].product[0] ? B.dev[(int)u->parent].product : "a hub",
+                  B.nroot > 1 ? " (" : "", B.nroot > 1 ? zzp_root_name(t) : "", B.nroot > 1 ? ")" : "");
+        if (!u->ok) bput(b, "Problem: %s\n", u->note[0] ? u->note : "it could not be read");
+        if (!u->vid) return;
+        kind_of(u, kind);
+        bput(b, "Kind: %s\n", kind);
+        bput(b, "ID %04X:%04X, USB %x.%02x\n", u->vid, u->pid, u->bcd_usb >> 8, u->bcd_usb & 0xff);
+        if (t->remote) bput(b, "Its speed: as the Pi runs it\n");
+        else bput(b, "Runs at %s\n", zzp_speed_name(u->speed));
+    }
     bput(b, "%s, up to %d mA\n", u->self_powered ? "Self-powered" : "Bus-powered", u->max_power_ma);
     if (u->tt_hub) bput(b, "Address %d, split via hub %d port %d\n", u->addr, u->tt_hub, u->tt_port);
     else bput(b, "Address %d\n", u->addr);
@@ -711,8 +753,9 @@ static void dump_start(struct sbuf *b)
              u->product[0] ? u->product : "(no name)", u->vid, u->pid,
              u->manufacturer[0] ? " by " : "", u->manufacturer,
              u->speed == SPEED_HIGH ? "high" : u->speed == SPEED_FULL ? "full" : "low", u->addr);
-        if (u->parent < 0) bput(b, "on the ZZ9000's port\n");
-        else bput(b, "port %d of the hub at address %d\n", u->port, B.dev[(int)u->parent].addr);
+        if (u->parent < 0) bput(b, "on the %s's port\n", zzp_root_name(zzp_transport_of(&B, u)));
+        else bput(b, "port %d of the hub at address %d (%s)\n", u->port, B.dev[(int)u->parent].addr,
+                  zzp_root_name(zzp_transport_of(&B, u)));
         bput(b, "   ZZPlug: %s\n", st[0] ? st : "-");
         if (u->note[0]) bput(b, "   note: %s\n", u->note);
         if (!u->ok || !u->addr) continue;
@@ -801,7 +844,7 @@ static void dump_stop(void)
     if (!rec_on) return;
     for (i = rec_nd0; i < ND; i++) {            /* the readers dump_start added */
         ep_xfer(&D[i], &x, NULL, D[i].maxpkt);
-        T.periodic(T.ctx, PO_STOP, &x, D[i].interval, generation);
+        drv_periodic(&D[i], PO_STOP, &x);
     }
     ND = rec_nd0;
     rec_on = 0;
@@ -841,9 +884,7 @@ static int answer(struct zzp_msg *m)
     switch (m->cmd) {
     case ZZP_MSG_LIST:
         if (!b.p) break;
-        for (k = 0; k < B.ndev; k++)
-            if (B.dev[k].used && B.dev[k].parent < 0) list_dev(&b, k);
-        if (B.note[0]) bput(&b, "-1\t0\t%s\t\n", B.note);
+        list_all(&b);
         break;
     case ZZP_MSG_DETAIL:
         if (b.p) detail_dev(&b, (int)m->arg);
@@ -900,12 +941,18 @@ static int answer(struct zzp_msg *m)
     return quit;
 }
 
-int zzp_daemon(struct zzp_mailbox *mb, int quiet)
+static void roots_now(int *root_on)
+{
+    int r;
+    for (r = 0; r < B.nroot; r++) root_on[r] = B.root[r].status == XS_OK;
+}
+
+int zzp_daemon(struct zzp_mailbox *mb, struct zzp_a314 *a3, unsigned long a3mask, int quiet)
 {
     struct MsgPort *pub, *tport = NULL;
     struct timerequest *treq = NULL;
     struct zzp_event ev[ZZP_MAXEVENTS];
-    int speed, root_on, r, since_root = 0, i, timer_open = 0, usbsig, env_ticks = 0;
+    int speed, root_on[ZZP_MAXROOT], r, k, since_root = 0, i, timer_open = 0, usbsig, env_ticks = 0;
     ULONG sig, usbmask, tmask, pubmask;
     struct zzp_msg *zm;
     int quit = 0;
@@ -921,8 +968,10 @@ int zzp_daemon(struct zzp_mailbox *mb, int quiet)
     pubmask = 1UL << pub->mp_SigBit;
 
     MB = mb;
-    mb_transport(mb, &T);
-    zzp_bus_init(&B, &T);
+    A3 = a3;
+    zzp_bus_init(&B, NULL);
+    if (mb) { mb_transport(mb, &TM); rootM = zzp_bus_add(&B, &TM); }
+    if (a3) { a3_transport(a3, &TA); rootA = zzp_bus_add(&B, &TA); }
     memset(&shared, 0, sizeof(shared));
     if ((inport = CreateMsgPort()) && (inreq = (struct IOStdReq *)CreateIORequest(inport, sizeof(*inreq))) &&
         OpenDevice((STRPTR)"input.device", 0, (struct IORequest *)inreq, 0) == 0)
@@ -943,14 +992,14 @@ int zzp_daemon(struct zzp_mailbox *mb, int quiet)
     timer_open = 1;
     usbmask = 1UL << usbsig;
     tmask = 1UL << tport->mp_SigBit;
-    mb_irq_install(mb, FindTask(NULL), usbmask);
+    if (mb) mb_irq_install(mb, FindTask(NULL), usbmask);
     device_ok = zzd_open();
     if (!device_ok) printf("ZZPlug: could not create %s - USB sticks will not mount\n", ZZD_NAME);
     if (!joy_open()) printf("ZZPlug: no lowlevel.library - game pads will not work\n");
 
-    B.kick_offline = 1;
+    if (rootM >= 0) B.root[rootM].kick_offline = 1;
     scan();
-    root_on = B.root_status == XS_OK;
+    roots_now(root_on);
     if (!quiet) {
         printf("ZZPlug is running; ZZPlug STOP or Ctrl-C ends it.\n");
         zzp_print_tree(stdout, &B, 0);
@@ -962,7 +1011,8 @@ int zzp_daemon(struct zzp_mailbox *mb, int quiet)
     treq->tr_time.tv_micro = TICK_MS * 1000UL;
     SendIO((struct IORequest *)treq);
     for (;;) {
-        sig = Wait(usbmask | tmask | pubmask | zzd_sigmask() | SIGBREAKF_CTRL_C);
+        /* the ZZ9000's interrupt, a reply from the Pi, the tick, ZZPlugPrefs, the sticks */
+        sig = Wait(usbmask | (ULONG)a3mask | tmask | pubmask | zzd_sigmask() | SIGBREAKF_CTRL_C);
         if (sig & SIGBREAKF_CTRL_C) {
             char why[120];
             if (!stop_refused(why)) break;
@@ -982,17 +1032,21 @@ int zzp_daemon(struct zzp_mailbox *mb, int quiet)
             if (since_root >= ROOT_CHECK_MS) {
                 since_root = 0;
                 if (++env_ticks >= 4) { env_ticks = 0; write_env(); }   /* the counters, every 2 s */
-                speed = 0;
-                r = T.root_check(T.ctx, &speed);
-                if (r == XS_STALE) { T.requery(T.ctx); rescan_wanted = 1; }
-                else if ((r == XS_OK) != root_on) { root_on = r == XS_OK; rescan_wanted = 1; }
+                for (k = 0; k < B.nroot; k++) {
+                    struct zzp_transport *t = B.root[k].t;
+                    speed = 0;
+                    r = t->root_check(t->ctx, &speed);
+                    if (r == XS_STALE) { if (t->requery) t->requery(t->ctx); rescan_wanted = 1; }
+                    else if ((r == XS_OK) != root_on[k]) { root_on[k] = r == XS_OK; rescan_wanted = 1; }
+                }
             }
             if (rescan_wanted) {
                 rescan_wanted = 0;
-                T.requery(T.ctx);
-                T.delay_ms(T.ctx, 150);         /* let a freshly plugged device settle */
+                for (k = 0; k < B.nroot; k++)
+                    if (B.root[k].t->requery) B.root[k].t->requery(B.root[k].t->ctx);
+                B.root[0].t->delay_ms(B.root[0].t->ctx, 150);   /* let a freshly plugged device settle */
                 scan();
-                root_on = B.root_status == XS_OK;
+                roots_now(root_on);
             }
             treq->tr_node.io_Command = TR_ADDREQUEST;
             treq->tr_time.tv_secs = 0;
@@ -1006,7 +1060,8 @@ int zzp_daemon(struct zzp_mailbox *mb, int quiet)
 out:
     release_all();
     stop_all();                                 /* no completions left: the card drops the interrupt */
-    mb_irq_remove(mb);
+    if (mb) mb_irq_remove(mb);
+    if (a3) a3_disconnect(a3);                  /* the Pi gives its devices back to Linux */
     joy_close();
     if (device_ok) zzd_close();
     if (timer_open) CloseDevice((struct IORequest *)treq);

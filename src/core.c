@@ -22,12 +22,37 @@ static void note(char *dst, const char *s)
 void zzp_bus_init(struct zzp_bus *b, struct zzp_transport *t)
 {
     memset(b, 0, sizeof(*b));
-    b->t = t;
-    b->next_addr = 1;
+    if (t) zzp_bus_add(b, t);
+}
+
+int zzp_bus_add(struct zzp_bus *b, struct zzp_transport *t)
+{
+    struct zzp_root *r;
+    if (b->nroot >= ZZP_MAXROOT) return -1;
+    r = &b->root[b->nroot];
+    memset(r, 0, sizeof(*r));
+    r->t = t;
+    r->next_addr = 1;
+    return b->nroot++;
+}
+
+struct zzp_transport *zzp_transport_of(const struct zzp_bus *b, const struct zzp_dev *d)
+{
+    return b->root[d->root < b->nroot ? d->root : 0].t;
+}
+
+const char *zzp_root_name(const struct zzp_transport *t)
+{
+    return t && t->name ? t->name : "USB";
+}
+
+const char *zzp_root_label(const struct zzp_transport *t)
+{
+    return t && t->label ? t->label : zzp_root_name(t);
 }
 
 /* a control transfer to a device; d->addr 0 is the default address */
-static int control_raw(struct zzp_bus *b, uint8_t addr, uint8_t speed, uint8_t maxpkt,
+static int control_raw(struct zzp_bus *b, struct zzp_transport *t, uint8_t addr, uint8_t speed, uint8_t maxpkt,
                        uint8_t tt_hub, uint8_t tt_port, uint8_t tt_multi, uint8_t tt_think,
                        uint8_t rt, uint8_t req, uint16_t value, uint16_t index,
                        void *data, uint16_t len, uint32_t *actual)
@@ -51,7 +76,7 @@ static int control_raw(struct zzp_bus *b, uint8_t addr, uint8_t speed, uint8_t m
     x.data = (uint8_t *)data;
     x.len = len;
     b->xfers++;
-    r = b->t->xfer(b->t->ctx, &x);
+    r = t->xfer(t->ctx, &x);
     if (r != XS_OK) b->errors++;
     if (actual) *actual = x.actual;
     return r;
@@ -60,7 +85,8 @@ static int control_raw(struct zzp_bus *b, uint8_t addr, uint8_t speed, uint8_t m
 int zzp_control(struct zzp_bus *b, const struct zzp_dev *d, uint8_t rt, uint8_t req,
                 uint16_t value, uint16_t index, void *data, uint16_t len, uint32_t *actual)
 {
-    return control_raw(b, d->addr, d->speed, d->maxpkt0, d->tt_hub, d->tt_port, d->tt_multi, d->tt_think,
+    return control_raw(b, zzp_transport_of(b, d), d->addr, d->speed, d->maxpkt0,
+                       d->tt_hub, d->tt_port, d->tt_multi, d->tt_think,
                        rt, req, value, index, data, len, actual);
 }
 
@@ -117,13 +143,14 @@ static void parse_config(struct zzp_dev *d, const uint8_t *p, uint32_t len)
     }
 }
 
-static int new_dev(struct zzp_bus *b)
+static int new_dev(struct zzp_bus *b, int root)
 {
     int i;
     for (i = 0; i < ZZP_MAXDEV; i++)
         if (!b->dev[i].used) {
             memset(&b->dev[i], 0, sizeof(b->dev[i]));
             b->dev[i].used = 1;
+            b->dev[i].root = (uint8_t)root;
             if (i + 1 > b->ndev) b->ndev = i + 1;
             return i;
         }
@@ -136,10 +163,12 @@ static void enumerate_hub(struct zzp_bus *b, int hi);
  * The device just reset on (parent, port) answers at address 0: read its
  * first 8 bytes for the EP0 packet size, give it an address, read the rest.
  */
-static int enumerate(struct zzp_bus *b, int parent, uint8_t port, uint8_t speed)
+static int enumerate(struct zzp_bus *b, int root, int parent, uint8_t port, uint8_t speed)
 {
-    int di = new_dev(b);
+    int di = new_dev(b, root);
     struct zzp_dev *d;
+    struct zzp_root *rt = &b->root[root];
+    struct zzp_transport *t = rt->t;
     uint8_t buf[512];
     uint32_t got = 0;
     uint16_t lang = 0x0409, total;
@@ -161,24 +190,28 @@ static int enumerate(struct zzp_bus *b, int parent, uint8_t port, uint8_t speed)
         }
     }
 
-    /* 1. the first 8 bytes of the device descriptor, at address 0 */
-    d->addr = 0;
+    /* 1. the first 8 bytes of the device descriptor, at address 0 (a root
+     *    hub that has its address already answers there instead) */
+    d->addr = parent < 0 ? t->root_addr : 0;
     r = zzp_control(b, d, RT_IN | RT_STANDARD | RT_DEVICE, REQ_GET_DESCRIPTOR, DT_DEVICE << 8, 0, buf, 8, &got);
     if (r != XS_OK || got < 8) {
-        note(d->note, r == XS_OK ? "the device sent a short descriptor" : "the device did not answer at address 0");
+        note(d->note, r != XS_OK ? (d->addr ? "the bridge's hub did not answer" : "the device did not answer at address 0")
+                                 : "the device sent a short descriptor");
         return di;
     }
     if (buf[7] == 8 || buf[7] == 16 || buf[7] == 32 || buf[7] == 64)
         d->maxpkt0 = buf[7];
 
     /* 2. an address */
-    if (b->next_addr > 127) { note(d->note, "no USB addresses left"); return di; }
-    addr = b->next_addr;
-    r = zzp_control(b, d, RT_OUT | RT_STANDARD | RT_DEVICE, REQ_SET_ADDRESS, (uint16_t)addr, 0, NULL, 0, NULL);
-    if (r != XS_OK) { note(d->note, "the device refused an address"); return di; }
-    b->next_addr++;
-    d->addr = (uint8_t)addr;
-    b->t->delay_ms(b->t->ctx, 5);              /* SET_ADDRESS recovery interval is 2 ms */
+    if (!d->addr) {
+        if (rt->next_addr > 127) { note(d->note, "no USB addresses left"); return di; }
+        addr = rt->next_addr;
+        r = zzp_control(b, d, RT_OUT | RT_STANDARD | RT_DEVICE, REQ_SET_ADDRESS, (uint16_t)addr, 0, NULL, 0, NULL);
+        if (r != XS_OK) { note(d->note, "the device refused an address"); return di; }
+        rt->next_addr++;
+        d->addr = (uint8_t)addr;
+        t->delay_ms(t->ctx, 5);                /* SET_ADDRESS recovery interval is 2 ms */
+    }
 
     /* 3. the whole device descriptor */
     r = zzp_control(b, d, RT_IN | RT_STANDARD | RT_DEVICE, REQ_GET_DESCRIPTOR, DT_DEVICE << 8, 0, buf, 18, &got);
@@ -243,6 +276,7 @@ static void hub_feature(struct zzp_bus *b, struct zzp_dev *h, int set, uint16_t 
 static void enumerate_hub(struct zzp_bus *b, int hi)
 {
     struct zzp_dev *h = &b->dev[hi];
+    struct zzp_transport *t = zzp_transport_of(b, h);
     uint8_t buf[16];
     uint32_t got = 0;
     int port, r, tries;
@@ -257,7 +291,7 @@ static void enumerate_hub(struct zzp_bus *b, int hi)
 
     for (port = 1; port <= h->hub_ports; port++)
         hub_feature(b, h, 1, PORT_POWER, (uint8_t)port);
-    b->t->delay_ms(b->t->ctx, h->hub_pwr_ms * 2 + 100);   /* power good, then devices need 100 ms to settle */
+    t->delay_ms(t->ctx, h->hub_pwr_ms * 2 + 100);   /* power good, then devices need 100 ms to settle */
 
     for (port = 1; port <= h->hub_ports; port++) {
         uint16_t st = 0, ch = 0;
@@ -267,48 +301,73 @@ static void enumerate_hub(struct zzp_bus *b, int hi)
         if (!(st & PS_CONNECTION)) continue;
         hub_feature(b, h, 1, PORT_RESET, (uint8_t)port);
         for (tries = 0; tries < 20; tries++) {            /* reset takes 10-20 ms */
-            b->t->delay_ms(b->t->ctx, 10);
+            t->delay_ms(t->ctx, 10);
             if (hub_port_status(b, h, (uint8_t)port, &st, &ch) == XS_OK && (ch & PC_RESET)) break;
         }
         hub_feature(b, h, 0, C_PORT_RESET, (uint8_t)port);
         if (!(st & PS_ENABLE)) continue;                   /* reset failed or the device went away */
-        b->t->delay_ms(b->t->ctx, 10);                    /* reset recovery */
+        t->delay_ms(t->ctx, 10);                          /* reset recovery */
         speed = (st & PS_LOW_SPEED) ? SPEED_LOW : (st & PS_HIGH_SPEED) ? SPEED_HIGH : SPEED_FULL;
-        enumerate(b, hi, (uint8_t)port, speed);
+        enumerate(b, h->root, hi, (uint8_t)port, speed);
         h = &b->dev[hi];                                   /* (the array does not move; kept for clarity) */
     }
 }
 
+/* "the ZZ9000's USB port did not reset": a remark naming the root */
+static void root_note(struct zzp_root *rt, const char *a, const char *b)
+{
+    const char *n = zzp_root_name(rt->t);
+    size_t la = strlen(a), ln = strlen(n);
+    if (la + ln + strlen(b) >= ZZP_NOTELEN) { note(rt->note, a); return; }
+    memcpy(rt->note, a, la);
+    memcpy(rt->note + la, n, ln);
+    strcpy(rt->note + la + ln, b);
+}
+
+static void scan_root(struct zzp_bus *b, int root)
+{
+    struct zzp_root *rt = &b->root[root];
+    struct zzp_transport *t = rt->t;
+    int speed = SPEED_FULL, r;
+
+    rt->next_addr = (uint8_t)(t->root_addr + 1);
+    rt->note[0] = 0;
+    r = t->root_check(t->ctx, &speed);
+    if (r == XS_OK)
+        r = t->root_reset(t->ctx, &speed);
+    else if (r == XS_OFFLINE && rt->kick_offline) {
+        /* a hub attached at power-on can be missed until the port is reset */
+        rt->kick_offline = 0;
+        r = t->root_reset(t->ctx, &speed);
+        if (r != XS_OK) r = XS_OFFLINE;
+        else rt->kicked = 1;
+    }
+    rt->status = r;
+    if (r == XS_NOBOARD) {
+        if (t->why && t->why(t->ctx)) note(rt->note, t->why(t->ctx));
+        else root_note(rt, "no ", " USB port could be opened");
+        return;
+    }
+    if (r == XS_OFFLINE) { root_note(rt, "nothing is plugged into the ", "'s USB port"); return; }
+    if (r != XS_OK) { root_note(rt, "the ", "'s USB port did not reset"); return; }
+    if (speed == SPEED_LOW && !t->remote) {
+        root_note(rt, "a low-speed device (a mouse or keyboard) is plugged straight into the ",
+                  ": it only works behind a USB 2.0 hub");
+        return;
+    }
+    t->delay_ms(t->ctx, 20);
+    enumerate(b, root, -1, 0, (uint8_t)speed);
+}
+
 int zzp_scan(struct zzp_bus *b)
 {
-    int speed = SPEED_FULL, r, n, i;
+    int r, n, i;
 
     memset(b->dev, 0, sizeof(b->dev));
     b->ndev = 0;
-    b->next_addr = 1;
-    b->note[0] = 0;
     b->xfers = b->errors = 0;
-    r = b->t->root_check(b->t->ctx, &speed);
-    if (r == XS_OK)
-        r = b->t->root_reset(b->t->ctx, &speed);
-    else if (r == XS_OFFLINE && b->kick_offline) {
-        /* a hub attached at power-on can be missed until the port is reset */
-        b->kick_offline = 0;
-        r = b->t->root_reset(b->t->ctx, &speed);
-        if (r != XS_OK) r = XS_OFFLINE;
-        else b->kicked = 1;
-    }
-    b->root_status = r;
-    if (r == XS_NOBOARD) { note(b->note, "no ZZ9000 USB port could be opened"); return 0; }
-    if (r == XS_OFFLINE) { note(b->note, "nothing is plugged into the ZZ9000's USB port"); return 0; }
-    if (r != XS_OK) { note(b->note, "the ZZ9000's USB port did not reset"); return 0; }
-    if (speed == SPEED_LOW) {
-        note(b->note, "a low-speed device (a mouse or keyboard) is plugged straight into the ZZ9000: "
-                      "it only works behind a USB 2.0 hub");
-        return 0;
-    }
-    b->t->delay_ms(b->t->ctx, 20);
-    enumerate(b, -1, 0, (uint8_t)speed);
+    for (r = 0; r < b->nroot; r++)
+        scan_root(b, r);
     for (i = 0, n = 0; i < b->ndev; i++)
         if (b->dev[i].used) n++;
     return n;
@@ -362,7 +421,7 @@ const char *zzp_status_name(int status)
     case XS_UNSUPPORTED: return "not supported by the firmware";
     case XS_STALE:       return "stale (the port was reset)";
     case XS_HOSTERROR:   return "host error";
-    case XS_NOBOARD:     return "no ZZ9000";
+    case XS_NOBOARD:     return "no USB hardware";
     default:             return "error";
     }
 }

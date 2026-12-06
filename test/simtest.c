@@ -72,14 +72,14 @@ int main(void)
     sim_transport(&S, &T);
     zzp_bus_init(&B, &T);
     n = zzp_scan(&B);
-    CHECK(n == 0 && B.root_status == XS_OFFLINE && strstr(B.note, "nothing is plugged"), "no devices, and it says so");
+    CHECK(n == 0 && B.root[0].status == XS_OFFLINE && strstr(B.root[0].note, "nothing is plugged"), "no devices, and it says so");
 
     printf("[a mouse straight into the ZZ9000]\n");
     sim_init(&S, SIM_MOUSE);
     sim_transport(&S, &T);
     zzp_bus_init(&B, &T);
     n = zzp_scan(&B);
-    CHECK(n == 0 && strstr(B.note, "behind a USB 2.0 hub") && S.xfers == 0, "not touched, and the note says to use a hub");
+    CHECK(n == 0 && strstr(B.root[0].note, "behind a USB 2.0 hub") && S.xfers == 0, "not touched, and the note says to use a hub");
 
     printf("[a flash drive straight into the ZZ9000]\n");
     sim_init(&S, SIM_FLASH);

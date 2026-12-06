@@ -3,7 +3,9 @@
 /*
  * transport.h - what the USB logic needs from the hardware: one transfer at
  * a time, a root-port reset and check, and a delay. The ZZ9000 mailbox
- * (mailbox.c) and the host test's simulated bus (test/sim.c) both provide it.
+ * (mailbox.c), the A314 USB bridge to a Raspberry Pi (a314usb.c) and the host
+ * test's simulated bus (test/sim.c) all provide it. A bus can have several:
+ * each is one root (core.h), with its own devices and addresses.
  */
 #ifndef ZZP_TRANSPORT_H
 #define ZZP_TRANSPORT_H
@@ -25,7 +27,7 @@
 #define XS_UNSUPPORTED 0xf5
 #define XS_STALE       0xf4
 #define XS_HOSTERROR   0xf2
-#define XS_NOBOARD     0x100    /* ours: no ZZ9000, or another driver has it */
+#define XS_NOBOARD     0x100    /* ours: no ZZ9000 (no A314 bridge), or another driver has it */
 
 struct zzp_xfer {
     uint8_t  type;              /* XT_* */
@@ -49,6 +51,13 @@ struct zzp_xfer {
 
 struct zzp_transport {
     void *ctx;
+    const char *name;           /* short: "ZZ9000", "A314" (NULL = "USB") */
+    const char *label;          /* a heading: "ZZ9000 USB port" (NULL = name) */
+    uint8_t root_addr;          /* 0: the device on the root port is reset and given an address;
+                                 * else the root is a hub that already answers at this address
+                                 * (the A314 bridge's virtual hub on the Pi, address 1) */
+    uint8_t remote;             /* the devices are on another computer's USB (the A314's Pi):
+                                 * it picked their speeds, and there are no split routes */
     int  (*xfer)(void *ctx, struct zzp_xfer *x);               /* XS_* */
     int  (*root_check)(void *ctx, int *speed);                 /* XS_OK (connected, speed set) or XS_OFFLINE */
     int  (*root_reset)(void *ctx, int *speed);                 /* reset; then as root_check */
@@ -57,6 +66,7 @@ struct zzp_transport {
     int  (*periodic)(void *ctx, int op, struct zzp_xfer *x, uint16_t interval, uint16_t generation);
     int  (*requery)(void *ctx);                                /* renegotiate after the firmware moved its epoch */
     void (*clear_toggle)(void *ctx, uint8_t addr, uint8_t ep, uint8_t in);   /* after CLEAR_FEATURE(HALT) */
+    const char *(*why)(void *ctx);                             /* XS_NOBOARD in plain words (or NULL) */
 };
 
 #endif

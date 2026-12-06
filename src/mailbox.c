@@ -413,6 +413,8 @@ ULONG mb_irq_count(struct zzp_mailbox *m)
 void mb_transport(struct zzp_mailbox *m, struct zzp_transport *t)
 {
     t->ctx = m;
+    t->name = "ZZ9000";
+    t->label = "ZZ9000 USB port";
     t->xfer = mb_xfer;
     t->root_check = mb_root_check;
     t->root_reset = mb_root_reset;

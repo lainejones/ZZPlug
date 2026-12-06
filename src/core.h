@@ -31,9 +31,10 @@ struct zzp_if {
 
 struct zzp_dev {
     uint8_t  used;
-    uint8_t  addr;              /* 1..127 */
+    uint8_t  root;              /* which root (transport) it is on: b->root[root] */
+    uint8_t  addr;              /* 1..127, on that root */
     uint8_t  speed;             /* SPEED_* */
-    int8_t   parent;            /* index of the hub it hangs on, -1 = the ZZ9000 port */
+    int8_t   parent;            /* index of the hub it hangs on, -1 = the root's port itself */
     uint8_t  port;              /* port on that hub (1..), 0 = root */
     uint8_t  depth;
     uint8_t  tt_hub, tt_port, tt_multi, tt_think;   /* split route, for low/full speed behind a high-speed hub */
@@ -52,20 +53,33 @@ struct zzp_dev {
     char     note[ZZP_NOTELEN]; /* what went wrong, in plain words */
 };
 
-struct zzp_bus {
+/* One root per transport: the ZZ9000's port, the A314 bridge's hub. Each
+ * has its own USB addresses; device indices are unique across the bus. */
+#define ZZP_MAXROOT  2
+
+struct zzp_root {
     struct zzp_transport *t;
-    struct zzp_dev dev[ZZP_MAXDEV];
-    int  ndev;
     uint8_t next_addr;
-    int  root_status;           /* XS_OK, XS_OFFLINE, ... from the last scan */
+    int  status;                /* XS_OK, XS_OFFLINE, ... from the last scan */
     int  kick_offline;          /* reset the root port once even when it looks empty (cold-boot hubs) */
     int  kicked;                /* that reset found something */
-    char note[ZZP_NOTELEN];     /* a bus-level remark (nothing plugged in, ...) */
+    char note[ZZP_NOTELEN];     /* a remark about this root (nothing plugged in, ...) */
+};
+
+struct zzp_bus {
+    struct zzp_root root[ZZP_MAXROOT];
+    int  nroot;
+    struct zzp_dev dev[ZZP_MAXDEV];
+    int  ndev;
     uint32_t xfers, errors;     /* counters */
 };
 
-void zzp_bus_init(struct zzp_bus *b, struct zzp_transport *t);
-int  zzp_scan(struct zzp_bus *b);            /* reset the root port and enumerate everything: device count */
+void zzp_bus_init(struct zzp_bus *b, struct zzp_transport *t);   /* t = root 0 (NULL: none yet) */
+int  zzp_bus_add(struct zzp_bus *b, struct zzp_transport *t);    /* another root: its index, -1 = full */
+int  zzp_scan(struct zzp_bus *b);            /* reset every root port and enumerate everything: device count */
+struct zzp_transport *zzp_transport_of(const struct zzp_bus *b, const struct zzp_dev *d);
+const char *zzp_root_name(const struct zzp_transport *t);    /* "ZZ9000", "A314" */
+const char *zzp_root_label(const struct zzp_transport *t);   /* "ZZ9000 USB port", ... */
 int  zzp_control(struct zzp_bus *b, const struct zzp_dev *d, uint8_t rt, uint8_t req,
                  uint16_t value, uint16_t index, void *data, uint16_t len, uint32_t *actual);
 

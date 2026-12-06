@@ -38,6 +38,7 @@ static struct zzp_dev *D(struct zzp_msd *m) { return &m->b->dev[m->dev]; }
 static int bulk(struct zzp_msd *m, int in, void *buf, uint32_t len, uint32_t *actual, uint16_t timeout)
 {
     struct zzp_dev *d = D(m);
+    struct zzp_transport *t = zzp_transport_of(m->b, d);
     struct zzp_xfer x;
     int r;
     memset(&x, 0, sizeof(x));
@@ -52,7 +53,7 @@ static int bulk(struct zzp_msd *m, int in, void *buf, uint32_t len, uint32_t *ac
     x.data = (uint8_t *)buf;
     x.len = len;
     m->b->xfers++;
-    r = m->b->t->xfer(m->b->t->ctx, &x);
+    r = t->xfer(t->ctx, &x);
     if (r != XS_OK) m->b->errors++;
     if (actual) *actual = x.actual;
     return r;
@@ -62,10 +63,11 @@ static int bulk(struct zzp_msd *m, int in, void *buf, uint32_t len, uint32_t *ac
 static void clear_halt(struct zzp_msd *m, int in)
 {
     struct zzp_dev *d = D(m);
+    struct zzp_transport *t = zzp_transport_of(m->b, d);
     uint8_t ep = in ? m->ep_in : m->ep_out;
     zzp_control(m->b, d, RT_OUT | RT_STANDARD | 0x02, REQ_CLEAR_FEATURE, FEATURE_ENDPOINT_HALT, ep, NULL, 0, NULL);
-    if (m->b->t->clear_toggle)
-        m->b->t->clear_toggle(m->b->t->ctx, d->addr, (uint8_t)(ep & 0x0f), (uint8_t)(in ? 1 : 0));
+    if (t->clear_toggle)
+        t->clear_toggle(t->ctx, d->addr, (uint8_t)(ep & 0x0f), (uint8_t)(in ? 1 : 0));
 }
 
 static void reset_recovery(struct zzp_msd *m)
@@ -185,7 +187,7 @@ int zzp_msd_init(struct zzp_msd *m, struct zzp_bus *b, int dev)
         r = checked(m, zzp_msd_scsi(m, cdb, 6, NULL, 0, 0, NULL));
         if (r == MSD_OK) break;
         if (r == MSD_FAILED && m->sense_key == 2 && m->asc == 0x3a) return MSD_NOMEDIA;   /* medium not present */
-        b->t->delay_ms(b->t->ctx, 100);
+        zzp_transport_of(b, &b->dev[m->dev])->delay_ms(zzp_transport_of(b, &b->dev[m->dev])->ctx, 100);
     }
     if (r != MSD_OK) return r;
     {   /* READ CAPACITY(10) */

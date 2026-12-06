@@ -48,8 +48,9 @@
 static const char ver[] __attribute__((used)) = "$VER: ZZPlugPrefs " PREFS_VERSION " (30.10.2026)";
 static const char about_text[] =
     "The prefs editor of ZZPlug, a small USB stack\n"
-    "for the ZZ9000: what is plugged in, Start/Stop,\n"
-    "FAT sticks and the game pads' buttons.\n\n"
+    "for the ZZ9000 and the A314 USB bridge: what is\n"
+    "plugged in, Start/Stop, FAT sticks and the game\n"
+    "pads' buttons.\n\n"
     "GPL-3.0-or-later";
 
 #define PORTNAME "ZZPlug"
@@ -1308,7 +1309,7 @@ int main(void)
         if (!made) goto out;
     }
     win = OpenWindowTags(NULL,
-        WA_Title, (ULONG)"ZZPlug - USB on the ZZ9000",
+        WA_Title, (ULONG)"ZZPlug - USB",
         WA_Left, (ULONG)(w < scr->Width ? (scr->Width - w) / 2 : 0),
         WA_Top, (ULONG)(h <= scr->Height - scr->BarHeight - 1 ? scr->BarHeight + 1 : 0),
         WA_Width, (ULONG)w, WA_Height, (ULONG)h,

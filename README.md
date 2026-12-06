@@ -50,6 +50,15 @@ driver for it yet.
 ZZPlug can't share the port with another USB stack. If one is running on the
 ZZ9000's port, ZZPlug says so and does not start.
 
+**A314 USB bridge (new, not yet tried on real hardware).** ZZPlug can also
+use the USB devices plugged into the Raspberry Pi of an A314, or of a
+TerribleFire TF4060, through the Pi's `usbhw` service (the A314 project's USB
+bridge). It runs next to the ZZ9000's port. Devices from both show up in one
+list, each under its own heading. It needs the bridge on the Pi (A314 1.3 or
+later; on a TF4060: tfpi 1.5) and an a314.device with the A314 memory
+functions. Poseidon's `a314usb.device` must not be using the bridge. Details, and what has been
+tested so far: [docs/a314-backend.md](docs/a314-backend.md).
+
 ## Installing
 
 Download `ZZPlug-<version>.lha` (or the `.adf` install floppy) from the
@@ -112,6 +121,7 @@ kind of pad keeps its own layout.
 | `ZZPlug.dostype` | The DosType FAT sticks mount with: `0x4D534400` CrossDOS (the default), `0x46415400` fat95. |
 | `ZZPlug.padbuttons.VVVV-PPPP` | Which of the pad's buttons does what, for one kind of pad (its USB vendor and product ID, e.g. `ZZPlug.padbuttons.0079-0006`): the pad's button numbers for red, blue, green, yellow, reverse, forward, then the rest (`0` leaves one as it is). Read when a pad is plugged in; ZZPlugPrefs' Learn saves it for the pad that is plugged in. |
 | `ZZPlug.padbuttons` | The same for every pad that has no setting of its own. |
+| `ZZPlug.a314` | The A314 USB bridge: `on` always tries it, `off` never does. If it isn't set, ZZPlug uses the bridge only when a314.device is already in memory. ZZPlug never loads a314.device from `DEVS:` on its own. |
 
 ## Known limits
 

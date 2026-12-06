@@ -342,6 +342,8 @@ static void sim_delay(void *ctx, int ms)
 void sim_transport(struct sim *s, struct zzp_transport *t)
 {
     t->ctx = s;
+    t->name = "ZZ9000";
+    t->label = "ZZ9000 USB port";
     t->xfer = sim_xfer;
     t->root_check = sim_root_check;
     t->root_reset = sim_root_reset;

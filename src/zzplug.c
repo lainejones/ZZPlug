@@ -3,7 +3,8 @@
 /*
  * zzplug.c - the ZZPlug command.
  *
- *   ZZPlug [LIST] [VERBOSE]      what is plugged into the ZZ9000's USB port
+ *   ZZPlug [LIST] [VERBOSE]      what is plugged into the ZZ9000's USB port, and into the
+ *                                Pi of an A314 (a TF4060's) through its USB bridge
  *   ZZPlug START [QUIET]         run: USB mice and keyboards work (use Run >NIL:)
  *   ZZPlug STOP                  stop the running ZZPlug
  *   ZZPlug RESET                 one root-port reset, then its diagnostic record (ZZPlug stopped)
@@ -26,6 +27,8 @@
 #include <proto/dos.h>
 #include "core.h"
 #include "mailbox.h"
+#include "a314usb.h"
+#include "a314link.h"
 #include "report.h"
 #include "daemon.h"
 #include "device.h"
@@ -35,8 +38,25 @@
 static const char ver[] __attribute__((used)) = "$VER: ZZPlug 0.8.3 (25.11.2026)";
 
 static struct zzp_mailbox MB;
-static struct zzp_transport T;
+static struct zzp_transport T, TA;
 static struct zzp_bus B;
+static struct zzp_a314link AL;
+static struct zzp_a314 A3;
+
+/* the A314 USB bridge: 1 = a314.device is there (connected or not); 0 = no A314, say nothing */
+static int open_a314(void)
+{
+    if (!al_open(&AL)) return 0;
+    a3_init(&A3, &AL.link);
+    A3.busy = al_poseidon_has_it();
+    return 1;
+}
+
+static void close_all(int have_mb, int have_a3)
+{
+    if (have_a3) { a3_disconnect(&A3); al_close(&AL); }
+    if (have_mb) mb_close(&MB);
+}
 
 static int running(void)
 {
@@ -194,7 +214,7 @@ int main(void)
 {
     LONG args[11] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
     struct RDArgs *rda;
-    int n, verbose, quiet, start, stopit;
+    int n, verbose, quiet, start, stopit, have_mb, have_a3;
     const char * volatile keepver = ver;
 
     (void)keepver;
@@ -220,28 +240,36 @@ int main(void)
         if (start) { printf("ZZPlug: already running\n"); return RETURN_WARN; }
         return show_running();
     }
-    if (!mb_open(&MB)) {
-        printf("ZZPlug: %s\n", MB.why);
-        return RETURN_WARN;
-    }
+    have_mb = mb_open(&MB);
     if (args[7]) {                              /* one port reset, for the firmware's diagnostic record */
         int speed = 0, r;
+        if (!have_mb) { printf("ZZPlug: %s\n", MB.why); return RETURN_WARN; }
         mb_transport(&MB, &T);
         r = T.root_reset(T.ctx, &speed);
         printf("RESET_PORT: %s, speed %d\n", zzp_status_name(r), speed);
         mb_close(&MB);
         return zzp_diag_print(0);
     }
+    have_a3 = open_a314();
+    if (!have_mb && !have_a3) {                 /* (no A314 at all: as before, only the ZZ9000's reason) */
+        printf("ZZPlug: %s\n", MB.why);
+        return RETURN_WARN;
+    }
+    if (have_a3) a3_connect(&A3, 1);            /* waits a second: the Pi shows its devices again */
+    if (!have_mb && strcmp(MB.why, "no ZZ9000 found"))
+        printf("ZZ9000: %s\n", MB.why);         /* e.g. Poseidon has it; the A314 bridge goes on alone */
     if (start) {
-        n = zzp_daemon(&MB, quiet);
-        mb_close(&MB);
+        n = zzp_daemon(have_mb ? &MB : NULL, have_a3 ? &A3 : NULL, have_a3 ? al_sigmask(&AL) : 0, quiet);
+        close_all(have_mb, have_a3);
         return n;
     }
-    mb_transport(&MB, &T);
-    zzp_bus_init(&B, &T);
+    zzp_bus_init(&B, NULL);
+    if (have_mb) { mb_transport(&MB, &T); zzp_bus_add(&B, &T); }
+    if (have_a3) { a3_transport(&A3, &TA); zzp_bus_add(&B, &TA); }
     n = zzp_scan(&B);
-    printf("ZZ9000 USB (Zorro %d, protocol v2, capabilities 0x%03lx)\n", MB.zorro, (unsigned long)MB.caps);
+    if (have_mb) printf("ZZ9000 USB (Zorro %d, protocol v2, capabilities 0x%03lx)\n", MB.zorro, (unsigned long)MB.caps);
+    if (have_a3 && A3.connected) printf("A314 USB bridge (usbhw on the Pi)\n");
     zzp_print_tree(stdout, &B, verbose);
-    mb_close(&MB);
+    close_all(have_mb, have_a3);
     return n ? RETURN_OK : RETURN_WARN;
 }
