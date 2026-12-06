@@ -9,10 +9,10 @@ service Poseidon's `a314usb.device` uses, so Poseidon is not needed. The
 ZZ9000's port and the bridge run at the same time, on one bus.
 
 **Status (2026-12-06): built, and host-tested against the real Pi-side code
-(the same as A314 1.3's). The ZZ9000 path is unchanged on the A4000. On real
-hardware only the link has run so far: on the A1200's clockport A314 it
-connects and reports a Pi without `usbhw` correctly. No USB device has gone
-through the bridge on hardware yet.** On Laine's A4000, the TF firmware 0.8.0 a314.device gives a yellow
+(the same as A314 1.3's). The ZZ9000 path is unchanged on the A4000.
+On the A1200's clockport A314 (A314 1.3 `usbhw`) a Logitech mouse plugged
+into the Pi is found through the bridge and moves the pointer. Buttons, wheel,
+keyboards, pads and sticks have not been tried on hardware.** On Laine's A4000, the TF firmware 0.8.0 a314.device gives a yellow
 guru as it opens, so the hardware test waits for new TF firmware. See
 [What is tested](#what-is-tested) and
 [First hardware attempt](#first-hardware-attempt-2026-11-25-evening-blocked).
@@ -121,10 +121,10 @@ guru as it opens, so the hardware test waits for new TF firmware. See
 
 ## Not tested yet
 
-- **No USB device through the bridge on real hardware.** On the A1200,
-  `a314link.c` has opened a314.device, checked the memory functions and had a
-  CONNECT refused. A connect that succeeds, the A314 memory calls, interrupt
-  reads and the timeouts have not run on hardware.
+- **On hardware only a mouse has gone through the bridge** (A1200, see
+  below): enumeration, control transfers through A314 memory and interrupt
+  reads work. Bulk transfers (sticks), unplugging on the Pi, the timeouts and
+  a Pi that dies mid-run have not run on hardware.
 - **Mouse movement with this build on the ZZ9000.** On the A4000 the scan
   and the drivers matched 0.8.3 (hub and PixArt mouse, 0 errors), but nobody
   moved the mouse during that run.
@@ -151,9 +151,22 @@ guru as it opens, so the hardware test waits for new TF firmware. See
   it refused and said "the Pi has no usbhw service, or another program uses
   it". rc 5, no crash, the harness and the other A314 streams carried on.
   **This is the first time `a314link.c` ran on real hardware.**
-- Not done yet: anything past the refused connect. That needs `usbhw` on the
-  Pi (which restarts a314d and drops both A1200 harnesses) and a USB device
-  plugged into the Pi Zero's micro-USB port through an OTG adapter.
+- Then `usbhw` was added on the Pi (A314 1.3's `usbbridge.py` +
+  `usb_protocol.py`, pyusb 1.3.1, udev rule, Logitech blacklist, the line in
+  `a314d.conf`) and a Logitech M90 mouse (046D:C05A, low speed) went into the
+  Pi Zero's "USB" socket through an OTG adapter (the "PWR IN" socket is power
+  only: nothing shows up there).
+- `LIST VERBOSE`: the bridge's 4-port hub, the mouse on port 1 "on the Pi",
+  30 transfers, 0 failed.
+- `START`: the mouse is driven in report protocol. Moved by hand: 244 reports,
+  0 errors, 279 requests to the Pi, 0 late, 0 streams lost; the pointer went
+  from 639,431 to 36,500 (read with NetHarness POINTER), the way it was moved.
+- One control request the mouse stalls after the bridge sets it up ("Pipe
+  error" in `/tmp/usbbridge.log`; most likely SET_IDLE). ZZPlug carries on.
+  The bridge puts HID interfaces in boot protocol as it claims them; ZZPlug
+  then sets report protocol, and the C05A follows it.
+- Not tried: buttons and wheel (nobody watched them), mouse feel, a keyboard,
+  a stick, unplugging on the Pi, a Pi that goes away mid-run.
 
 ## On the TF4060 in the A4000 (2026-11-25)
 
