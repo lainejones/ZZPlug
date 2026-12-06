@@ -11,8 +11,9 @@ ZZ9000's port and the bridge run at the same time, on one bus.
 **Status (2026-12-06): built, and host-tested against the real Pi-side code
 (the same as A314 1.3's). The ZZ9000 path is unchanged on the A4000.
 On the A1200's clockport A314 (A314 1.3 `usbhw`) a Logitech mouse plugged
-into the Pi is found through the bridge and moves the pointer. Buttons, wheel,
-keyboards, pads and sticks have not been tried on hardware.** On Laine's A4000, the TF firmware 0.8.0 a314.device gives a yellow
+into the Pi is found through the bridge and moves the pointer. Wheel,
+keyboards, pads and sticks have not been tried on hardware (button reports
+arrive; their effect on screen was not seen).** On Laine's A4000, the TF firmware 0.8.0 a314.device gives a yellow
 guru as it opens, so the hardware test waits for new TF firmware. See
 [What is tested](#what-is-tested) and
 [First hardware attempt](#first-hardware-attempt-2026-11-25-evening-blocked).
@@ -165,8 +166,13 @@ guru as it opens, so the hardware test waits for new TF firmware. See
   error" in `/tmp/usbbridge.log`; most likely SET_IDLE). ZZPlug carries on.
   The bridge puts HID interfaces in boot protocol as it claims them; ZZPlug
   then sets report protocol, and the C05A follows it.
-- Not tried: buttons and wheel (nobody watched them), mouse feel, a keyboard,
-  a stick, unplugging on the Pi, a Pi that goes away mid-run.
+- Clicks (left, right, left, mouse held still) came through as 14 more
+  reports, the last with no button down. Whether input.device got the right
+  button codes was not seen: no monitor was attached.
+- `ZZPlug STOP`: stopped at once; the bridge logged "Client disconnected" and
+  gave the mouse back to Linux's usbhid.
+- Not tried: the wheel, mouse feel, a keyboard, a stick, unplugging on the
+  Pi, a Pi that goes away mid-run.
 
 ## On the TF4060 in the A4000 (2026-11-25)
 
