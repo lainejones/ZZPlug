@@ -1,17 +1,27 @@
 # <img src="docs/zzplug-icon-small.png" alt="" width="72" align="right"> ZZPlug
 
-A small, zero-configuration USB stack for the **MNT ZZ9000** and the
-**A314** in an Amiga (AmigaOS 3.1 or newer). Put a USB 2.0 hub on the
-ZZ9000's USB port, plug your devices into the hub, and they work: there is
-nothing to set up first. Mice, keyboards and game pads need the hub; USB
-sticks can also go straight into the ZZ9000's port. On an A314, plug the
-devices into its Raspberry Pi instead (new in 0.9). Both can be used at
-once.
+A small, zero-configuration USB stack for the Amiga (AmigaOS 3.1 or newer).
+Plug in a mouse, a keyboard, a game pad or a USB stick and it works: there
+is nothing to set up first. ZZPlug does the USB host work itself (port
+resets, enumeration, hubs, then a driver for each kind of device), and says
+in plain words what it found, and what is wrong when something doesn't work.
 
-ZZPlug talks to the ZZ9000 firmware's USB proxy directly, and to the A314
-Pi's USB bridge, and does the USB host work itself: port resets,
-enumeration, hubs, then a driver for each kind of device. It says in plain words what it found, and what is wrong when
-something doesn't work.
+It works with two kinds of USB hardware, on their own or both at once.
+Devices from both show up in one list, each under its own heading.
+
+### On the MNT ZZ9000
+
+Put a USB 2.0 hub on the ZZ9000's USB port and plug your devices into the
+hub. Mice, keyboards and game pads need the hub; USB sticks can also go
+straight into the ZZ9000's port. ZZPlug talks to the ZZ9000 firmware's USB
+proxy directly.
+
+### On an A314 (new in 0.9)
+
+Plug your devices into the A314's Raspberry Pi; no hub is needed. ZZPlug
+talks to the Pi's USB bridge (the `usbhw` service of A314 1.3) directly, in
+place of Poseidon's `a314usb.device`. A TerribleFire TF4060's Pi has the same
+bridge (not tried yet). Tested so far with a mouse on an A1200's clockport A314.
 
 ## ZZPlugPrefs
 
@@ -40,26 +50,31 @@ driver for it yet.
 
 ## Needs
 
-- An MNT ZZ9000 (Zorro II or III) with **firmware 2.8 or newer**, which has
-  the USB proxy protocol version 2.
 - AmigaOS 3.1 or newer and a 68020 or better.
 - lowlevel.library for game pads; CrossDOS (`L:CrossDOSFileSystem`) or fat95
   (`L:fat95`) for USB sticks.
+
+**On the ZZ9000:**
+
+- An MNT ZZ9000 (Zorro II or III) with **firmware 2.8 or newer**, which has
+  the USB proxy protocol version 2.
 - Mice, keyboards and game pads need a USB 2.0 hub between them and the
   ZZ9000: they are low-speed devices, and the ZZ9000's own port doesn't talk
   to them directly. USB sticks work with or without the hub.
+- ZZPlug can't share the port with another USB stack. If one is running on
+  the ZZ9000's port, ZZPlug says so and does not start.
 
-ZZPlug can't share the port with another USB stack. If one is running on the
-ZZ9000's port, ZZPlug says so and does not start.
+**On an A314:**
 
-**A314 USB bridge (new in 0.9, tested with a mouse on an A1200).** ZZPlug can also
-use the USB devices plugged into the Raspberry Pi of an A314, or of a
-TerribleFire TF4060, through the Pi's `usbhw` service (the A314 project's USB
-bridge). It runs next to the ZZ9000's port. Devices from both show up in one
-list, each under its own heading. It needs the bridge on the Pi (A314 1.3 or
-later; on a TF4060: tfpi 1.5) and an a314.device with the A314 memory
-functions. Poseidon's `a314usb.device` must not be using the bridge. Details, and what has been
-tested so far: [docs/a314-backend.md](docs/a314-backend.md).
+- The `usbhw` service on the Pi: A314 1.3 or later (`install-pi.sh`), or
+  tfpi 1.5 on a TF4060. On a Pi Zero, the device goes in the port marked
+  "USB" (through an OTG adapter), not "PWR IN".
+- An a314.device with the A314 memory functions, already in memory when
+  ZZPlug starts (ZZPlug never loads it from `DEVS:` by itself), or
+  `ZZPlug.a314` set to `on` (see Settings, below).
+- Poseidon's `a314usb.device` must not be using the bridge.
+- Details, and what has been tested so far:
+  [docs/a314-backend.md](docs/a314-backend.md).
 
 ## Installing
 
