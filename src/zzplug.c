@@ -35,7 +35,7 @@
 #include "diag.h"
 #include "zzpmsg.h"
 
-static const char ver[] __attribute__((used)) = "$VER: ZZPlug 0.9 (6.12.2026)";
+static const char ver[] __attribute__((used)) = "$VER: ZZPlug 0.9.1 (6.12.2026)";
 
 static struct zzp_mailbox MB;
 static struct zzp_transport T, TA;
@@ -259,8 +259,21 @@ int main(void)
     if (!have_mb && strcmp(MB.why, "no ZZ9000 found"))
         printf("ZZ9000: %s\n", MB.why);         /* e.g. Poseidon has it; the A314 bridge goes on alone */
     if (start) {
+        /* ZZPlug runs until STOP: don't hold the drawer it was started from
+         * (the installer's package drawer, or its floppy). Work in SYS:
+         * meanwhile and go back to the old drawer by name at the end. */
+        char olddir[256];
+        BPTR sys = Lock((STRPTR)"SYS:", ACCESS_READ), old = 0, back;
+        olddir[0] = 0;
+        if (sys) {
+            old = CurrentDir(sys);
+            if (old && !NameFromLock(old, (STRPTR)olddir, sizeof(olddir))) olddir[0] = 0;
+            if (old) UnLock(old);
+        }
         n = zzp_daemon(have_mb ? &MB : NULL, have_a3 ? &A3 : NULL, have_a3 ? al_sigmask(&AL) : 0, quiet);
         close_all(have_mb, have_a3);
+        if (sys && olddir[0] && (back = Lock((STRPTR)olddir, ACCESS_READ)) != 0)
+            UnLock(CurrentDir(back));           /* (gone, e.g. the floppy: the Shell stays in SYS:) */
         return n;
     }
     zzp_bus_init(&B, NULL);
