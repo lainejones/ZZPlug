@@ -17,7 +17,7 @@
     (abort "ZZPlug needs a 68020 or better."))
 
 (set mode
-    (askchoice (prompt "ZZPlug @VER@ - USB on the MNT ZZ9000 and the A314\n\n"
+    (askchoice (prompt "ZZPlug @VER@\nPlug-and-play USB for the MNT ZZ9000 and the A314\n\n"
                        "ZZPlug drives the ZZ9000's USB port, and the USB port of an A314's "
                        "Raspberry Pi: mice, keyboards, game pads, "
                        "USB sticks and hubs, with nothing to set up first. ZZPlugPrefs "

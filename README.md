@@ -1,6 +1,7 @@
 # <img src="docs/zzplug-icon-small.png" alt="" width="72" align="right"> ZZPlug
 
-A small, zero-configuration USB stack for the Amiga (AmigaOS 3.1 or newer).
+Plug-and-play USB for the Amiga, on the MNT ZZ9000 and the A314: a small USB
+stack for AmigaOS 3.1 or newer.
 Plug in a mouse, a keyboard, a game pad or a USB stick and it works: there
 is nothing to set up first. ZZPlug does the USB host work itself (port
 resets, enumeration, hubs, then a driver for each kind of device), and says

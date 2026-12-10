@@ -47,10 +47,10 @@
 #define PREFS_VERSION "0.9"
 static const char ver[] __attribute__((used)) = "$VER: ZZPlugPrefs " PREFS_VERSION " (6.12.2026)";
 static const char about_text[] =
-    "The prefs editor of ZZPlug, a small USB stack\n"
-    "for the ZZ9000 and the A314 USB bridge: what is\n"
-    "plugged in, Start/Stop, FAT sticks and the game\n"
-    "pads' buttons.\n\n"
+    "The prefs editor of ZZPlug, plug-and-play USB\n"
+    "for the ZZ9000 and the A314: what is plugged in,\n"
+    "Start/Stop, FAT sticks and the game pads'\n"
+    "buttons.\n\n"
     "GPL-3.0-or-later";
 
 #define PORTNAME "ZZPlug"

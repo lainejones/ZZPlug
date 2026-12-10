@@ -1,8 +1,8 @@
 ZZPlug @VER@
 ==========
 
-A small, zero-configuration USB stack for the MNT ZZ9000 and the A314
-(AmigaOS 3.1 or newer, 68020 or better). Put a USB 2.0 hub on the ZZ9000's
+Plug-and-play USB for the Amiga, on the MNT ZZ9000 and the A314: a small USB
+stack for AmigaOS 3.1 or newer, 68020 or better. Put a USB 2.0 hub on the ZZ9000's
 USB port, or plug into the A314's Raspberry Pi, and your devices work:
 
   mice         the pointer and buttons; the wheel and side buttons as
