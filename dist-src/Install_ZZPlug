@@ -36,7 +36,8 @@
 (if (= mode 1)
   (
     (if (= 0 (askbool (prompt "Remove ZZPlug from this Amiga?\n\n"
-                              "ZZPlug stops now and USB devices on the ZZ9000 stop working. "
+                              "ZZPlug stops now and USB devices on the ZZ9000 and the A314 "
+                              "stop working. "
                               "Its settings go too: the game pads' buttons and the FAT "
                               "filesystem choice.")
                       (help "ZZPlug, ZZPlugPrefs and the ZZPlug drawer are deleted, the "
