@@ -24,6 +24,9 @@ struct zzp_msd {
     uint8_t sense_key, asc, ascq;   /* from the last failed command */
     char vendor[9], product[17];
     uint32_t resets;            /* reset recoveries done */
+    const char *step;           /* the setup step or command being done, and its phase: */
+    const char *phase;          /* where the last failure was (shown in ZZPlug's status) */
+    int lun_reply;              /* GET_MAX_LUN: the transfer status (XS_*) */
 };
 
 /* errors (besides the transport's XS_*) */

@@ -222,6 +222,9 @@ static void write_sticks(FILE *f)
         if (s->status != MSD_OK) {
             fprintf(f, "not ready (%s, sense %d/%02X/%02X)\n", s->status == MSD_NOMEDIA ? "no medium" : zzp_status_name(s->status),
                     s->msd.sense_key, s->msd.asc, s->msd.ascq);
+            fprintf(f, "    stopped at %s%s%s; GET_MAX_LUN: %s, %d LUNs\n", s->msd.step ? s->msd.step : "the start",
+                    s->msd.phase && s->msd.phase[0] ? ", " : "", s->msd.phase ? s->msd.phase : "",
+                    zzp_status_name(s->msd.lun_reply), s->msd.max_lun + 1);
             continue;
         }
         fprintf(f, "%s %s, %lu MB%s; %lu reads, %lu writes, %lu errors\n", s->msd.vendor, s->msd.product,

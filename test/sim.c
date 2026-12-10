@@ -206,6 +206,7 @@ static int sim_bulk(struct sim *s, struct sim_dev *d, struct zzp_xfer *x)
     }
     if (x->dir_in && d->phase == 2) {                          /* the status wrapper */
         uint8_t *c = x->data;
+        if (cdb[0] == 0x00 && d->tur_no_status > 0) { d->tur_no_status--; d->no_status_count++; return XS_TIMEOUT; }
         if (x->len < 13) { s->bad_setup++; return XS_BADPARAM; }
         le32(c, 0x53425355UL);
         memcpy(c + 4, d->cbw + 4, 4);

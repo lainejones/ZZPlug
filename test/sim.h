@@ -28,6 +28,8 @@ struct sim_dev {
     uint8_t sense[3];
     int attention;              /* the next command fails with a unit attention */
     int stall_data_once;        /* the next data stage stalls */
+    int tur_no_status;          /* this many TEST UNIT READYs get no status (a slow card reader) */
+    int no_status_count;        /* status reads that timed out */
     int halted_in, halted_out;
     int resets;
     uint8_t mbr_type;

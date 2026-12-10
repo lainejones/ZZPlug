@@ -17,6 +17,7 @@
 #define REQ_GET_MAX_LUN 0xfe
 #define FEATURE_ENDPOINT_HALT 0
 #define DATA_TIMEOUT 5000
+#define STATUS_TIMEOUT 10000   /* a card reader can take over a second to answer TEST UNIT READY while it starts the card (Linux allows 30 s) */
 
 static void put32le(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24); }
 static uint32_t get32le(const uint8_t *p) { return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24); }
@@ -94,18 +95,21 @@ int zzp_msd_scsi(struct zzp_msd *m, const uint8_t *cdb, int cdblen, void *data, 
     cbw[14] = (uint8_t)cdblen;
     memcpy(cbw + 15, cdb, (size_t)cdblen);
 
+    m->phase = "sending the command";
     r = bulk(m, 0, cbw, 31, NULL, 1000);
     if (r == XS_STALL) { reset_recovery(m); return MSD_PROTOCOL; }
     if (r != XS_OK) return r;
 
     if (len) {
+        m->phase = in ? "reading its data" : "sending its data";
         r = bulk(m, in, data, len, &got, DATA_TIMEOUT);
         if (r == XS_STALL) clear_halt(m, in);   /* the device ends the data early: the status tells why */
         else if (r != XS_OK) { reset_recovery(m); return r; }
     }
 
+    m->phase = "reading its status";
     for (tries = 0; tries < 2; tries++) {
-        r = bulk(m, 1, csw, 13, &got, 1000);
+        r = bulk(m, 1, csw, 13, &got, STATUS_TIMEOUT);
         if (r == XS_STALL) { clear_halt(m, 1); continue; }
         break;
     }
@@ -115,6 +119,7 @@ int zzp_msd_scsi(struct zzp_msd *m, const uint8_t *cdb, int cdblen, void *data, 
     }
     residue = get32le(csw + 8);
     if (actual) *actual = residue <= len ? len - residue : 0;
+    m->phase = csw[12] == 0 ? "done" : "the device said it failed";
     if (csw[12] == 2) { reset_recovery(m); return MSD_PROTOCOL; }
     return csw[12] == 0 ? MSD_OK : MSD_FAILED;
 }
@@ -152,7 +157,7 @@ int zzp_msd_init(struct zzp_msd *m, struct zzp_bus *b, int dev)
     const struct zzp_if *f;
     uint8_t buf[36], lun = 0;
     uint32_t got = 0;
-    int i, r, fi = zzp_msd_find(d);
+    int i, r, tmo, fi = zzp_msd_find(d);
 
     memset(m, 0, sizeof(*m));
     m->b = b;
@@ -169,10 +174,13 @@ int zzp_msd_init(struct zzp_msd *m, struct zzp_bus *b, int dev)
     if (!m->ep_in || !m->ep_out) return MSD_PROTOCOL;
 
     /* how many logical units: many sticks stall this, which means one */
-    if (zzp_control(b, d, RT_IN | RT_CLASS | RT_INTERFACE, REQ_GET_MAX_LUN, 0, m->iface, &lun, 1, &got) == XS_OK && got == 1)
+    m->step = "GET_MAX_LUN"; m->phase = "";
+    m->lun_reply = zzp_control(b, d, RT_IN | RT_CLASS | RT_INTERFACE, REQ_GET_MAX_LUN, 0, m->iface, &lun, 1, &got);
+    if (m->lun_reply == XS_OK && got == 1)
         m->max_lun = lun;
 
     {   /* INQUIRY */
+        m->step = "INQUIRY";
         uint8_t cdb[6] = { 0x12, 0, 0, 0, 36, 0 };
         memset(buf, 0, sizeof(buf));
         r = checked(m, zzp_msd_scsi(m, cdb, 6, buf, 36, 1, &got));
@@ -182,15 +190,18 @@ int zzp_msd_init(struct zzp_msd *m, struct zzp_bus *b, int dev)
         trimcopy(m->product, buf + 16, 16);
     }
     /* TEST UNIT READY until the medium is there (the first one usually reports a unit attention) */
-    for (i = 0; i < 20; i++) {
+    for (i = 0, tmo = 0; i < 20; i++) {
         uint8_t cdb[6] = { 0x00, 0, 0, 0, 0, 0 };
+        m->step = "TEST UNIT READY";
         r = checked(m, zzp_msd_scsi(m, cdb, 6, NULL, 0, 0, NULL));
         if (r == MSD_OK) break;
         if (r == MSD_FAILED && m->sense_key == 2 && m->asc == 0x3a) return MSD_NOMEDIA;   /* medium not present */
+        if (r == XS_TIMEOUT && ++tmo >= 2) break;  /* a device that never answers: don't hold ZZPlug for minutes */
         zzp_transport_of(b, &b->dev[m->dev])->delay_ms(zzp_transport_of(b, &b->dev[m->dev])->ctx, 100);
     }
     if (r != MSD_OK) return r;
     {   /* READ CAPACITY(10) */
+        m->step = "READ CAPACITY";
         uint8_t cdb[10] = { 0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
         r = checked(m, zzp_msd_scsi(m, cdb, 10, buf, 8, 1, &got));
         if (r != MSD_OK) return r;
@@ -203,6 +214,7 @@ int zzp_msd_init(struct zzp_msd *m, struct zzp_bus *b, int dev)
         if (zzp_msd_scsi(m, cdb, 6, buf, 4, 1, &got) == MSD_OK && got >= 4)
             m->write_protected = (buf[2] & 0x80) ? 1 : 0;
     }
+    m->step = "ready"; m->phase = "";
     m->ready = 1;
     return MSD_OK;
 }

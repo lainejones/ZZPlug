@@ -223,6 +223,22 @@ int main(void)
         k = zzp_parse_parts(buf, ms.blocks, parts);
         CHECK(k == 1 && parts[0].start == 0 && parts[0].count == 2048 && parts[0].type == 0, "no partition table: the whole stick is one FAT volume");
 
+        /* a card reader slow to answer TEST UNIT READY (11B0:6368 on the A4000) */
+        sim_disk(&S.dev[f], 4096, 1, 0x0c);
+        S.dev[f].attention = 0;
+        S.dev[f].tur_no_status = 1;
+        S.dev[f].no_status_count = 0;
+        r = zzp_msd_init(&ms, &B, fi);
+        CHECK(r == MSD_OK && S.dev[f].no_status_count == 1 && S.dev[f].resets >= 1,
+              "one TEST UNIT READY without a status: reset, tried again, ready");
+        S.dev[f].tur_no_status = 100;
+        S.dev[f].no_status_count = 0;
+        r = zzp_msd_init(&ms, &B, fi);
+        CHECK(r == XS_TIMEOUT && S.dev[f].no_status_count == 2 && !strcmp(ms.step, "TEST UNIT READY") &&
+              !strcmp(ms.phase, "reading its status") && ms.lun_reply == XS_STALL,
+              "a device that never answers: given up after two, and it says where");
+        S.dev[f].tur_no_status = 0;
+
         /* what zzp_msd_parts finds on sticks formatted elsewhere */
         {
             char what[64];
