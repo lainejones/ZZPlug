@@ -37,6 +37,12 @@
 
 static const char ver[] __attribute__((used)) = "$VER: ZZPlug 0.9.3 (10.12.2026)";
 
+/* libnix gives every stream a 64 KB buffer by default (__BUFSIZE points at
+ * the size): 137 KB for the standard streams alone, in a program that
+ * stays in memory. 4 KB is plenty for ZZPlug's lines. */
+static int zz_bufsize = 4096;
+int *__BUFSIZE = &zz_bufsize;
+
 static struct zzp_mailbox MB;
 static struct zzp_transport T, TA;
 static struct zzp_bus B;

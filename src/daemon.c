@@ -30,6 +30,20 @@
 #include <stdarg.h>
 #include <dos/dostags.h>
 #include <dos/dosextens.h>
+#include <fcntl.h>
+#include <unistd.h>
+
+/* libnix's fopen() always mallocs a 64 KB buffer, and its malloc keeps the
+ * first one for good: 68 KB for ENV:ZZPlug.devices, which is rewritten on
+ * every change. fdopen() takes __BUFSIZE instead (4 KB, set in zzplug.c). */
+static FILE *open_w(const char *name)
+{
+    int fd = open(name, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    FILE *f;
+    if (fd < 0) return NULL;
+    if (!(f = fdopen(fd, "w"))) close(fd);
+    return f;
+}
 
 #define DRV_MOUSE 1
 #define DRV_KBD   2
@@ -139,7 +153,7 @@ static void mount_part(int unit, int j)
     if (s->name[j][0] && s->mstart[j] == p->start && s->mcount[j] == p->count && dos_name_exists(name))
         return;                                 /* the same layout as mounted: a disk change is enough */
     sprintf(file, "T:ZZPlug-%s", name);
-    f = fopen(file, "w");
+    f = open_w(file);
     if (!f) return;
     fprintf(f, "/* written by ZZPlug: %s on zzusbdisk.device unit %d, %s, blocks %lu-%lu */\n",
             name, unit, zzp_fat_name(p->type), (unsigned long)p->start, (unsigned long)(p->start + p->count - 1));
@@ -405,7 +419,7 @@ static void add_drv(int di, int kind, const struct zzp_if *f)
 
 static void write_env(void)
 {
-    FILE *f = fopen(ZZP_ENVFILE, "w");
+    FILE *f = open_w(ZZP_ENVFILE);
     if (!f) return;
     int i;
     static const char *const kind[] = { "", "mouse", "keyboard", "hub", "game pad", "recording" };
