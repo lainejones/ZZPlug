@@ -39,6 +39,7 @@ struct sim {
     /* what went wrong, counted */
     int bad_split, bad_speed, bad_setup, bad_maxpkt;
     int xfers, resets, waited_ms;
+    int misread_low;            /* the next this many root resets report low speed (the firmware misreading the lines) */
 };
 
 void sim_init(struct sim *s, int root_kind);

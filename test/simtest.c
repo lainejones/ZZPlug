@@ -81,6 +81,22 @@ int main(void)
     n = zzp_scan(&B);
     CHECK(n == 0 && strstr(B.root[0].note, "behind a USB 2.0 hub") && S.xfers == 0, "not touched, and the note says to use a hub");
 
+    printf("[a flash drive whose first port reset reads as low speed]\n");
+    sim_init(&S, SIM_FLASH);
+    S.misread_low = 1;
+    sim_transport(&S, &T);
+    zzp_bus_init(&B, &T);
+    n = zzp_scan(&B);
+    CHECK(n == 1 && B.dev[0].ok && B.dev[0].speed == SPEED_HIGH && S.resets == 2 && !B.root[0].note[0],
+          "reset once more: found at high speed, no low-speed note");
+
+    printf("[a mouse straight into the ZZ9000, reset as often as allowed]\n");
+    sim_init(&S, SIM_MOUSE);
+    sim_transport(&S, &T);
+    zzp_bus_init(&B, &T);
+    n = zzp_scan(&B);
+    CHECK(n == 0 && S.resets == 4 && S.xfers == 0, "four resets, then it says so; nothing sent to it");
+
     printf("[a flash drive straight into the ZZ9000]\n");
     sim_init(&S, SIM_FLASH);
     sim_transport(&S, &T);

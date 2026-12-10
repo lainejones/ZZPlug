@@ -331,6 +331,7 @@ static int sim_root_reset(void *ctx, int *speed)
     s->dev[s->root].enabled = 1;
     s->resets++;
     *speed = s->dev[s->root].speed;
+    if (s->misread_low > 0) { s->misread_low--; *speed = SPEED_LOW; }
     return XS_OK;
 }
 

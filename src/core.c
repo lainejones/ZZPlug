@@ -328,7 +328,7 @@ static void scan_root(struct zzp_bus *b, int root)
 {
     struct zzp_root *rt = &b->root[root];
     struct zzp_transport *t = rt->t;
-    int speed = SPEED_FULL, r;
+    int speed = SPEED_FULL, r, tries;
 
     rt->next_addr = (uint8_t)(t->root_addr + 1);
     rt->note[0] = 0;
@@ -350,6 +350,16 @@ static void scan_root(struct zzp_bus *b, int root)
     }
     if (r == XS_OFFLINE) { root_note(rt, "nothing is plugged into the ", "'s USB port"); return; }
     if (r != XS_OK) { root_note(rt, "the ", "'s USB port did not reset"); return; }
+    /* The ZZ9000 firmware calls a port low speed when the data lines happen
+     * to read K, which a full-speed device's traffic (or a contact bouncing
+     * as it is plugged in) can give; its reset then also leaves the PHY in
+     * full/low-speed mode, so a high-speed stick is mistaken for a mouse.
+     * A real low-speed device never works on the root port anyway, so reset
+     * again, with the lines settled, before giving up on it. */
+    for (tries = 0; speed == SPEED_LOW && !t->remote && tries < 3; tries++) {
+        t->delay_ms(t->ctx, 100);
+        if (t->root_reset(t->ctx, &speed) != XS_OK) speed = SPEED_LOW;
+    }
     if (speed == SPEED_LOW && !t->remote) {
         root_note(rt, "a low-speed device (a mouse or keyboard) is plugged straight into the ",
                   ": it only works behind a USB 2.0 hub");
