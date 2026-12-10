@@ -49,6 +49,29 @@ light comes on.*
 Anything else is listed by `ZZPlug LIST` and in ZZPlugPrefs as found, with no
 driver for it yet.
 
+## Compared with Poseidon
+
+Measured on an A4000 (TF4060, AmigaOS 3.2, ZZ9000 firmware 2.9) with a powered
+USB 2.0 hub on the ZZ9000's port and nothing else plugged in: free memory
+(`Avail FLUSH`) with neither running, then with one of them started.
+
+| | ZZPlug | Poseidon 4.5 + `zzusbhw.device` 2.1 |
+|---|---|---|
+| Memory while running | 328 KB (fast RAM) | 1,781 KB (fast RAM) |
+| Tasks | 1 | 6 |
+| Files | `C:ZZPlug` (80 KB); ZZPlugPrefs is optional | poseidon.library, the hardware driver, one class file per kind of device, Trident, the stack loader |
+| Setting up | None: start it and plug in | Trident: find the hardware, add the classes, save |
+| Also drives the A314's Pi | Yes, in the same 328 KB | Needs a second hardware driver |
+
+The Poseidon figure is a real install's saved setup, which loads all 24 of its
+classes. With only the hub, HID and mass storage classes it would need less:
+those three, the library and the driver come to 343 KB on disk. Each figure includes about
+142 KB that any program started with `Run` costs on that A4000: mostly the
+128 KB default stack, which each of Poseidon's tasks also gets. Poseidon does
+far more: audio, printers, network adapters, serial adapters, cameras, and
+many more USB cards. ZZPlug is smaller because it only drives the ZZ9000 and
+the A314, and only mice, keyboards, game pads, sticks and hubs.
+
 ## Needs
 
 - AmigaOS 3.1 or newer and a 68020 or better.

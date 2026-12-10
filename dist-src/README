@@ -25,6 +25,12 @@ ZZ9000; USB sticks can also go straight into its port. ZZPlug
 can't share the port with another USB stack (Poseidon): if one runs, ZZPlug
 says so and does not start.
 
+Compared with Poseidon 4.5 (on an A4000, a hub on the ZZ9000, nothing else
+plugged in): ZZPlug takes 328 KB of fast RAM in 1 task; Poseidon with a saved
+setup that loads all its classes takes 1,781 KB in 6 tasks. Poseidon does
+much more (audio, printers, network, other USB cards); ZZPlug only does what
+is listed above, with nothing to set up.
+
 A hub plugged in when the Amiga is switched on is found only after it is
 unplugged and plugged in again (a ZZ9000 firmware start-up issue,
 zz9000-firmware#194); a warm reboot keeps it.
