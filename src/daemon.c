@@ -947,15 +947,43 @@ static void roots_now(int *root_on)
     for (r = 0; r < B.nroot; r++) root_on[r] = B.root[r].status == XS_OK;
 }
 
-int zzp_daemon(struct zzp_mailbox *mb, struct zzp_a314 *a3, unsigned long a3mask, int quiet)
+/* The A314 USB bridge, when a314.device was not in memory at START: at boot
+ * the PI0: mount can return before a314fs has opened it. Looked for again
+ * every 5 s; once it is there, the bridge becomes a second root and the bus
+ * is scanned. al/a3 are the caller's storage. */
+static struct zzp_a314link *ALS;
+static struct zzp_a314 *A3S;
+static int a3_late;                    /* this daemon opened the link (and closes it) */
+
+static int try_a314(ULONG *a3mask)
+{
+    if (A3 || !ALS || !A3S || rootA >= 0 || B.nroot >= ZZP_MAXROOT) return 0;
+    if (!al_open(ALS)) return 0;       /* still no a314.device: say nothing */
+    a3_init(A3S, &ALS->link);
+    A3S->busy = al_poseidon_has_it();
+    A3 = A3S;
+    a3_transport(A3, &TA);
+    rootA = zzp_bus_add(&B, &TA);
+    *a3mask = al_sigmask(ALS);
+    a3_late = 1;
+    return 1;
+}
+
+int zzp_daemon(struct zzp_mailbox *mb, struct zzp_a314link *al, struct zzp_a314 *a3, int have_a3, int quiet)
 {
     struct MsgPort *pub, *tport = NULL;
     struct timerequest *treq = NULL;
     struct zzp_event ev[ZZP_MAXEVENTS];
-    int speed, root_on[ZZP_MAXROOT], r, k, since_root = 0, i, timer_open = 0, usbsig, env_ticks = 0;
-    ULONG sig, usbmask, tmask, pubmask;
+    int speed, root_on[ZZP_MAXROOT], r, k, since_root = 0, i, timer_open = 0, usbsig, env_ticks = 0, a3_ticks = 0;
+    ULONG sig, usbmask, tmask, pubmask, a3mask = 0;
     struct zzp_msg *zm;
     int quit = 0;
+
+    memset(root_on, 0, sizeof(root_on));
+    ALS = al;
+    A3S = a3;
+    if (!have_a3) a3 = NULL;
+    else if (al) a3mask = al_sigmask(al);
 
     Forbid();
     pub = FindPort((STRPTR)ZZP_PORTNAME);
@@ -1032,6 +1060,10 @@ int zzp_daemon(struct zzp_mailbox *mb, struct zzp_a314 *a3, unsigned long a3mask
             if (since_root >= ROOT_CHECK_MS) {
                 since_root = 0;
                 if (++env_ticks >= 4) { env_ticks = 0; write_env(); }   /* the counters, every 2 s */
+                if (!A3 && ++a3_ticks >= 10) {  /* a314.device turned up since START? */
+                    a3_ticks = 0;
+                    if (try_a314(&a3mask)) rescan_wanted = 1;
+                }
                 for (k = 0; k < B.nroot; k++) {
                     struct zzp_transport *t = B.root[k].t;
                     speed = 0;
@@ -1061,7 +1093,8 @@ out:
     release_all();
     stop_all();                                 /* no completions left: the card drops the interrupt */
     if (mb) mb_irq_remove(mb);
-    if (a3) a3_disconnect(a3);                  /* the Pi gives its devices back to Linux */
+    if (A3) a3_disconnect(A3);                  /* the Pi gives its devices back to Linux */
+    if (a3_late) al_close(ALS);                 /* (opened here; one opened at START is the caller's) */
     joy_close();
     if (device_ok) zzd_close();
     if (timer_open) CloseDevice((struct IORequest *)treq);

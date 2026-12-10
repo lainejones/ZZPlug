@@ -77,8 +77,11 @@ guru as it opens, so the hardware test waits for new TF firmware. See
 
 ## When it is used
 
-- ZZPlug uses a314.device only if it is **already in memory**: put there by the
-  card's ROM, or opened by a314disk, a314fs and the like. It never loads it
+- ZZPlug uses a314.device only once it is **in memory**: put there by the
+  card's ROM, or opened by a314disk, a314fs and the like. If it is not there
+  at START, the daemon looks again every 5 s and adds the bridge when it
+  appears (0.9.2; at boot the PI0: mount can return before a314fs has opened
+  it). It never loads it
   from `DEVS:` by itself, because that would run a314.device's hardware probe at
   every ZZPlug start, on machines that never asked for it. `ENV:ZZPlug.a314`
   set to `on` makes it try anyway; `off` turns the bridge off.

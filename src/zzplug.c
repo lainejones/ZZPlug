@@ -35,7 +35,7 @@
 #include "diag.h"
 #include "zzpmsg.h"
 
-static const char ver[] __attribute__((used)) = "$VER: ZZPlug 0.9.1 (6.12.2026)";
+static const char ver[] __attribute__((used)) = "$VER: ZZPlug 0.9.2 (9.12.2026)";
 
 static struct zzp_mailbox MB;
 static struct zzp_transport T, TA;
@@ -270,7 +270,7 @@ int main(void)
             if (old && !NameFromLock(old, (STRPTR)olddir, sizeof(olddir))) olddir[0] = 0;
             if (old) UnLock(old);
         }
-        n = zzp_daemon(have_mb ? &MB : NULL, have_a3 ? &A3 : NULL, have_a3 ? al_sigmask(&AL) : 0, quiet);
+        n = zzp_daemon(have_mb ? &MB : NULL, &AL, &A3, have_a3, quiet);
         close_all(have_mb, have_a3);
         if (sys && olddir[0] && (back = Lock((STRPTR)olddir, ACCESS_READ)) != 0)
             UnLock(CurrentDir(back));           /* (gone, e.g. the floppy: the Shell stays in SYS:) */

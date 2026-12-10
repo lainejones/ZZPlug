@@ -69,9 +69,10 @@ driver for it yet.
 - The `usbhw` service on the Pi: A314 1.3 or later (`install-pi.sh`), or
   tfpi 1.5 on a TF4060. On a Pi Zero, the device goes in the port marked
   "USB" (through an OTG adapter), not "PWR IN".
-- An a314.device with the A314 memory functions, already in memory when
-  ZZPlug starts (ZZPlug never loads it from `DEVS:` by itself), or
-  `ZZPlug.a314` set to `on` (see Settings, below).
+- An a314.device with the A314 memory functions in memory: loaded by the
+  card, or opened by a314fs (PI0:) and the like, before or after ZZPlug starts
+  (ZZPlug looks again every 5 s and never loads it from `DEVS:` by itself),
+  or `ZZPlug.a314` set to `on` (see Settings, below).
 - Poseidon's `a314usb.device` must not be using the bridge.
 - Details, and what has been tested so far:
   [docs/a314-backend.md](docs/a314-backend.md).
@@ -138,7 +139,7 @@ kind of pad keeps its own layout.
 | `ZZPlug.dostype` | The DosType FAT sticks mount with: `0x4D534400` CrossDOS (the default), `0x46415400` fat95. |
 | `ZZPlug.padbuttons.VVVV-PPPP` | Which of the pad's buttons does what, for one kind of pad (its USB vendor and product ID, e.g. `ZZPlug.padbuttons.0079-0006`): the pad's button numbers for red, blue, green, yellow, reverse, forward, then the rest (`0` leaves one as it is). Read when a pad is plugged in; ZZPlugPrefs' Learn saves it for the pad that is plugged in. |
 | `ZZPlug.padbuttons` | The same for every pad that has no setting of its own. |
-| `ZZPlug.a314` | The A314 USB bridge: `on` always tries it, `off` never does. If it isn't set, ZZPlug uses the bridge only when a314.device is already in memory. ZZPlug never loads a314.device from `DEVS:` on its own. |
+| `ZZPlug.a314` | The A314 USB bridge: `on` always tries it, `off` never does. If it isn't set, ZZPlug uses the bridge once a314.device is in memory (it looks again every 5 s, so a314fs opening it after ZZPlug started is fine). ZZPlug never loads a314.device from `DEVS:` on its own. |
 
 ## Known limits
 
