@@ -10,7 +10,8 @@ USB port, or plug into the A314's Raspberry Pi, and your devices work:
   keyboards    keys, qualifiers and repeat; Caps Lock and its light
   game pads    joystick port 2 for programs that use lowlevel.library, as a
                CD32 pad; ZZPlugPrefs sets each pad's buttons
-  USB sticks   FAT sticks mount as USB0:, USB1:, ... (CrossDOS or fat95)
+  USB sticks   FAT sticks (MBR, GPT or none) mount as USB0:, USB1:, ...
+               (CrossDOS or fat95); NTFS and exFAT sticks are named, not mounted
   hubs         USB 2.0 hubs, devices found and lost as they are plugged
 
 Install: double-click Install_ZZPlug. It copies ZZPlug to C: and ZZPlugPrefs

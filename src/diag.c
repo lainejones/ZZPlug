@@ -25,7 +25,8 @@ static UWORD be16(const volatile UBYTE *p) { return (UWORD)((p[0] << 8) | p[1]);
 static const char *type_name(UWORD t)
 {
     static const char *const n[] = { "?", "request", "done", "timeout", "late", "cancelled", "port reset",
-                                     "host error", "recovery", "stale", "high water", "periodic", "iso" };
+                                     "host error", "recovery", "stale", "high water", "periodic", "iso",
+                                     "boot port", "boot VBUS off", "boot VBUS on" };
     return t < sizeof(n) / sizeof(n[0]) ? n[t] : "?";
 }
 
@@ -99,11 +100,11 @@ int zzp_diag_print(int all)
         UWORD type = be16(e + 20), status = be16(e + 22);
         ULONG detail = be32(e + 12);
         char w[200];
-        if (!all && type != 6 && type != 3 && type != 7 && type != 8) continue;
+        if (!all && type != 6 && type != 3 && type != 7 && type != 8 && (type < 13 || type > 15)) continue;
         printf("  #%lu %s, status %02X, addr %u ep %u, request %lu, t=%lu: ", (unsigned long)be32(e), type_name(type), status,
                be16(e + 24), e[28], (unsigned long)be32(e + 4), (unsigned long)be32(e + 16));
         if (type == 1) printf("%s\n", cmd_name(detail));
-        else if (type == 6) { zzp_portsc_words(detail, w); printf("%s\n", w); }
+        else if (type == 6 || (type >= 13 && type <= 15)) { zzp_portsc_words(detail, w); printf("%s\n", w); }
         else printf("detail %08lX\n", (unsigned long)detail);
     }
     return 0;
