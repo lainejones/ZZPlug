@@ -284,6 +284,9 @@ static void one(struct IOStdReq *io)
     if ((off % u->blksize) || (io->io_Length % u->blksize)) { io->io_Error = IOERR_BADLENGTH; return; }
     if (write && u->wp) { io->io_Error = TDERR_WriteProt; return; }
     if (!io->io_Length) return;
+    if (is64) u->n64++; else u->n32++;
+    u->last_cmd = io->io_Command;
+    u->last_block = (uint32_t)(off / u->blksize);
     r = write ? zzp_msd_write(u->msd, (uint32_t)(off / u->blksize), io->io_Length / u->blksize, io->io_Data)
               : zzp_msd_read(u->msd, (uint32_t)(off / u->blksize), io->io_Length / u->blksize, io->io_Data);
     if (r == MSD_OK) {

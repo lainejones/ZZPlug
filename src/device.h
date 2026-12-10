@@ -22,6 +22,9 @@ struct zzd_unit {
     uint32_t blocks, blksize;
     int wp;
     ULONG reads, writes, errors;
+    ULONG n32, n64;             /* reads and writes by 32-bit and by 64-bit (TD64/NSD) commands */
+    UWORD last_cmd;             /* the last read or write: its command and first block */
+    uint32_t last_block;
 };
 
 extern struct zzd_unit zzd_units[ZZD_UNITS];

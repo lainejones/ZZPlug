@@ -233,6 +233,9 @@ static void write_sticks(FILE *f)
                     s->name[j][0] ? " -> " : "", s->name[j], s->name[j][0] ? ":" : "");
         if (!s->nparts)
             fprintf(f, "    no FAT partition%s%s%s\n", s->what[0] ? " (it has " : "", s->what, s->what[0] ? ")" : "");
+        if (zzd_units[k].n32 || zzd_units[k].n64)
+            fprintf(f, "    commands: %lu 32-bit, %lu 64-bit; last: command %u at block %lu\n", (unsigned long)zzd_units[k].n32,
+                    (unsigned long)zzd_units[k].n64, (unsigned)zzd_units[k].last_cmd, (unsigned long)zzd_units[k].last_block);
     }
     if (mountmsg[0]) fprintf(f, "  %s\n", mountmsg);
 }
