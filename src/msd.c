@@ -255,8 +255,134 @@ static int is_fat_boot(const uint8_t *s)
     unsigned bps = (unsigned)(s[11] | (s[12] << 8)), spc = s[13];
     if (s[510] != 0x55 || s[511] != 0xaa) return 0;
     if (s[0] != 0xeb && s[0] != 0xe9) return 0;
+    if (!memcmp(s + 3, "NTFS    ", 8)) return 0;   /* NTFS's boot sector looks like FAT's */
     if (bps != 512 && bps != 1024 && bps != 2048 && bps != 4096) return 0;
     return spc && !(spc & (spc - 1));
+}
+
+/* what a volume's first sector says it is: "FAT", "NTFS", "exFAT" or NULL */
+static const char *volume_kind(const uint8_t *s)
+{
+    if (s[510] != 0x55 || s[511] != 0xaa) return NULL;
+    if (!memcmp(s + 3, "NTFS    ", 8)) return "NTFS";
+    if (!memcmp(s + 3, "EXFAT   ", 8)) return "exFAT";
+    return is_fat_boot(s) ? "FAT" : NULL;
+}
+
+/* the MBR type that names a FAT boot sector's kind (for zzp_fat_name) */
+static uint8_t fat_kind(const uint8_t *s)
+{
+    uint32_t total = (uint32_t)(s[19] | (s[20] << 8));
+    if (!(s[22] | s[23])) return 0x0c;          /* no 16-bit FAT size: FAT32 */
+    if (!total) total = get32le(s + 32);
+    return s[13] && total / s[13] < 4085 ? 0x01 : 0x06;   /* FAT12 below 4085 clusters */
+}
+
+/* an MBR partition type ZZPlug can't mount, in words */
+static const char *mbr_kind(uint8_t t)
+{
+    switch (t) {
+    case 0x07: return "NTFS or exFAT";
+    case 0x82: return "Linux swap";
+    case 0x83: return "Linux";
+    case 0xaf: return "Mac (HFS+)";
+    case 0x76: case 0x30: return "Amiga";
+    default:   return "a filesystem ZZPlug does not know";
+    }
+}
+
+static void add_what(char *what, int len, const char *k)
+{
+    if (!k || strstr(what, k) || (int)(strlen(what) + strlen(k) + 3) >= len) return;
+    if (what[0]) strcat(what, ", ");
+    strcat(what, k);
+}
+
+/* a GPT partition type that is not FAT, NTFS or exFAT (those are told by their boot sector) */
+static const char *gpt_kind(const uint8_t *g)
+{
+    static const uint8_t linux_data[4] = { 0xaf, 0x3d, 0xc6, 0x0f };   /* 0FC63DAF-... */
+    static const uint8_t apple_hfs[4]  = { 0x00, 0x53, 0x46, 0x48 };   /* 48465300-... */
+    static const uint8_t apple_apfs[4] = { 0xef, 0x57, 0x34, 0x7c };   /* 7C3457EF-... */
+    if (!memcmp(g, linux_data, 4)) return "Linux";
+    if (!memcmp(g, apple_hfs, 4)) return "Mac (HFS+)";
+    if (!memcmp(g, apple_apfs, 4)) return "Mac (APFS)";
+    return "a filesystem ZZPlug does not know";
+}
+
+int zzp_msd_parts(struct zzp_msd *m, struct zzp_part *out, char *what, int whatlen)
+{
+    static uint8_t s[4096], ent[4096], v[4096];
+    const char *k;
+    int i, n = 0, gpt = 0;
+    uint32_t elba, nent, esz, per, sect = 0xffffffffUL;
+
+    what[0] = 0;
+    if (m->blksize > sizeof(s) || m->blksize < 512) { add_what(what, whatlen, "sectors of an unusual size"); return 0; }
+    if (zzp_msd_read(m, 0, 1, s) != MSD_OK) { add_what(what, whatlen, "a first block that could not be read"); return 0; }
+    if (s[510] != 0x55 || s[511] != 0xaa) { add_what(what, whatlen, "no partition table (blank, or not a PC format)"); return 0; }
+    k = volume_kind(s);
+    if (k && strcmp(k, "FAT")) { add_what(what, whatlen, k); return 0; }   /* NTFS or exFAT, no table */
+    for (i = 0; i < 4; i++)
+        if (s[446 + 16 * i + 4] == 0xee) gpt = 1;
+    if (!gpt) {
+        n = zzp_parse_parts(s, m->blocks, out);
+        if (n) return n;
+        for (i = 0; i < 4; i++) {                /* nothing to mount: say what is there */
+            const uint8_t *e = s + 446 + 16 * i;
+            uint32_t start = get32le(e + 8);
+            if (!e[4]) continue;
+            if (e[4] == 0x07 && start < m->blocks && zzp_msd_read(m, start, 1, v) == MSD_OK && volume_kind(v))
+                add_what(what, whatlen, volume_kind(v));
+            else
+                add_what(what, whatlen, mbr_kind(e[4]));
+        }
+        if (!what[0]) add_what(what, whatlen, "an empty partition table");
+        return 0;
+    }
+
+    /* GPT: the header in block 1, then its partition entries */
+    if (zzp_msd_read(m, 1, 1, s) != MSD_OK || memcmp(s, "EFI PART", 8)) {
+        add_what(what, whatlen, "a GPT partition table ZZPlug could not read");
+        return 0;
+    }
+    elba = get32le(s + 72);                      /* (the high halves of these 64-bit LBAs: 0 on a stick) */
+    nent = get32le(s + 80);
+    esz = get32le(s + 84);
+    if (get32le(s + 76) || esz < 128 || esz > m->blksize || (esz & (esz - 1)) || nent > 256) {
+        add_what(what, whatlen, "a GPT partition table ZZPlug could not read");
+        return 0;
+    }
+    per = m->blksize / esz;
+    for (i = 0; i < (int)nent && n < MAXPART; i++) {
+        const uint8_t *e;
+        uint32_t first, last;
+        int z, j;
+        if ((uint32_t)i / per != sect) {
+            sect = (uint32_t)i / per;
+            if (zzp_msd_read(m, elba + sect, 1, ent) != MSD_OK) break;
+        }
+        e = ent + (i % per) * esz;
+        for (j = 0, z = 1; j < 16; j++) if (e[j]) z = 0;
+        if (z) continue;                         /* an unused entry */
+        first = get32le(e + 32);
+        last = get32le(e + 40);
+        if (get32le(e + 36) || get32le(e + 44) || last < first || first >= m->blocks) {
+            add_what(what, whatlen, "a partition beyond 2 TB");
+            continue;
+        }
+        if (last >= m->blocks) last = m->blocks - 1;
+        k = zzp_msd_read(m, first, 1, v) == MSD_OK ? volume_kind(v) : NULL;
+        if (k && !strcmp(k, "FAT")) {
+            out[n].start = first;
+            out[n].count = last - first + 1;
+            out[n].type = fat_kind(v);
+            n++;
+        } else
+            add_what(what, whatlen, k ? k : gpt_kind(e));
+    }
+    if (!n && !what[0]) add_what(what, whatlen, "an empty GPT partition table");
+    return n;
 }
 
 int zzp_parse_parts(const uint8_t *s, uint32_t disk_blocks, struct zzp_part *out)

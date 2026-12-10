@@ -25,6 +25,72 @@ static int find_kind(const char *product)
     return -1;
 }
 
+/* ---- disks formatted elsewhere, for zzp_msd_parts ---- */
+static void le32p(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24); }
+
+static uint8_t *blank_disk(struct sim_dev *d, uint32_t blocks)
+{
+    sim_disk(d, blocks, 0, 0);
+    memset(d->disk, 0, (size_t)blocks * 512);
+    return d->disk;
+}
+
+static void sig(uint8_t *s) { s[510] = 0x55; s[511] = 0xaa; }
+
+static void mbr_entry(uint8_t *d, int i, uint8_t type, uint32_t start, uint32_t count)
+{
+    uint8_t *e = d + 446 + 16 * i;
+    e[4] = type;
+    le32p(e + 8, start);
+    le32p(e + 12, count);
+    sig(d);
+}
+
+/* a protective MBR, a GPT header in block 1, entries from block 2 (128 of 128 bytes) */
+static void make_gpt(uint8_t *d, uint32_t blocks)
+{
+    uint8_t *h = d + 512;
+    mbr_entry(d, 0, 0xee, 1, blocks - 1);
+    memcpy(h, "EFI PART", 8);
+    le32p(h + 72, 2);
+    le32p(h + 80, 128);
+    le32p(h + 84, 128);
+}
+
+static void gpt_entry(uint8_t *d, int i, uint32_t first, uint32_t last)
+{
+    static const uint8_t basic_data[16] = { 0xa2, 0xa0, 0xd0, 0xeb, 0xe5, 0xb9, 0x33, 0x44, 0x87, 0xc0, 0x68, 0xb6, 0xb7, 0x26, 0x99, 0xc7 };
+    uint8_t *e = d + 2 * 512 + 128 * i;
+    memcpy(e, basic_data, 16);
+    e[16] = (uint8_t)(i + 1);                    /* (a unique GUID, roughly) */
+    le32p(e + 32, first);
+    le32p(e + 40, last);
+}
+
+static void boot_fat(uint8_t *s, int fat32)
+{
+    s[0] = 0xeb; s[1] = 0x58; s[2] = 0x90;
+    memcpy(s + 3, "MSWIN4.1", 8);
+    s[11] = 0x00; s[12] = 0x02; s[13] = fat32 ? 8 : 1;
+    if (!fat32) { s[19] = 62; s[22] = 1; }          /* 62 sectors, a 16-bit FAT size: FAT12 */
+    sig(s);
+}
+
+static void boot_ntfs(uint8_t *s)
+{
+    s[0] = 0xeb; s[1] = 0x52; s[2] = 0x90;
+    memcpy(s + 3, "NTFS    ", 8);
+    s[11] = 0x00; s[12] = 0x02; s[13] = 8;
+    sig(s);
+}
+
+static void boot_exfat(uint8_t *s)
+{
+    s[0] = 0xeb; s[1] = 0x76; s[2] = 0x90;
+    memcpy(s + 3, "EXFAT   ", 8);
+    sig(s);
+}
+
 int main(void)
 {
     int n, h, m, f;
@@ -156,6 +222,57 @@ int main(void)
         zzp_msd_read(&ms, 0, 1, buf);
         k = zzp_parse_parts(buf, ms.blocks, parts);
         CHECK(k == 1 && parts[0].start == 0 && parts[0].count == 2048 && parts[0].type == 0, "no partition table: the whole stick is one FAT volume");
+
+        /* what zzp_msd_parts finds on sticks formatted elsewhere */
+        {
+            char what[64];
+            uint8_t *d;
+            sim_disk(&S.dev[f], 4096, 1, 0x0c);          /* the MBR stick again, through zzp_msd_parts */
+            zzp_msd_init(&ms, &B, fi);
+            k = zzp_msd_parts(&ms, parts, what, sizeof(what));
+            CHECK(k == 1 && parts[0].start == 63 && parts[0].type == 0x0c, "zzp_msd_parts: the MBR stick, as before");
+
+            d = blank_disk(&S.dev[f], 4096);              /* GPT: NTFS, then FAT32 (as Windows leaves a stick) */
+            make_gpt(d, 4096);
+            gpt_entry(d, 0, 34, 2047);   boot_ntfs(d + 34 * 512);
+            gpt_entry(d, 1, 2048, 4062); boot_fat(d + 2048 * 512, 1);
+            zzp_msd_init(&ms, &B, fi);
+            k = zzp_msd_parts(&ms, parts, what, sizeof(what));
+            CHECK(k == 1 && parts[0].start == 2048 && parts[0].count == 4062 - 2048 + 1 && parts[0].type == 0x0c && strstr(what, "NTFS"),
+                  "GPT: the FAT32 volume from block 2048 is found, the NTFS one is named");
+
+            d = blank_disk(&S.dev[f], 4096);              /* GPT, NTFS only */
+            make_gpt(d, 4096);
+            gpt_entry(d, 0, 2048, 4062); boot_ntfs(d + 2048 * 512);
+            zzp_msd_init(&ms, &B, fi);
+            k = zzp_msd_parts(&ms, parts, what, sizeof(what));
+            CHECK(k == 0 && !strcmp(what, "NTFS"), "GPT with NTFS only: nothing to mount, and it says NTFS");
+
+            d = blank_disk(&S.dev[f], 4096);              /* GPT: NTFS and a tiny FAT12 (Rufus) */
+            make_gpt(d, 4096);
+            gpt_entry(d, 0, 2048, 4000); boot_ntfs(d + 2048 * 512);
+            gpt_entry(d, 1, 4001, 4062); boot_fat(d + 4001 * 512, 0);
+            zzp_msd_init(&ms, &B, fi);
+            k = zzp_msd_parts(&ms, parts, what, sizeof(what));
+            CHECK(k == 1 && parts[0].start == 4001 && parts[0].type == 0x01, "GPT: a small FAT volume is FAT12, and found");
+
+            d = blank_disk(&S.dev[f], 4096);              /* MBR type 7 holding exFAT */
+            mbr_entry(d, 0, 0x07, 2048, 2048); boot_exfat(d + 2048 * 512);
+            zzp_msd_init(&ms, &B, fi);
+            k = zzp_msd_parts(&ms, parts, what, sizeof(what));
+            CHECK(k == 0 && !strcmp(what, "exFAT"), "MBR with exFAT: nothing to mount, and it says exFAT");
+
+            d = blank_disk(&S.dev[f], 4096);              /* NTFS with no partition table */
+            boot_ntfs(d);
+            zzp_msd_init(&ms, &B, fi);
+            k = zzp_msd_parts(&ms, parts, what, sizeof(what));
+            CHECK(k == 0 && !strcmp(what, "NTFS"), "NTFS without a partition table is not taken for FAT");
+
+            d = blank_disk(&S.dev[f], 4096);              /* nothing at all */
+            zzp_msd_init(&ms, &B, fi);
+            k = zzp_msd_parts(&ms, parts, what, sizeof(what));
+            CHECK(k == 0 && strstr(what, "no partition table"), "a blank stick says so");
+        }
     }
 
     printf("[mouse reports]\n");

@@ -92,6 +92,7 @@ struct stick {
     struct zzp_msd msd;
     int status;                 /* MSD_* of the last init */
     int nparts;
+    char what[64];              /* with no FAT partition: what the stick has instead (NTFS, exFAT, ...) */
     struct zzp_part parts[MAXPART];
     char name[MAXPART][12];     /* DOS device name mounted for each part, "" = none */
     uint32_t mstart[MAXPART], mcount[MAXPART];   /* what that name was mounted with */
@@ -172,7 +173,6 @@ static void mount_part(int unit, int j)
 /* after a scan: match the storage devices on the bus to units, start them, mount what is new */
 static void sticks_after_scan(void)
 {
-    static uint8_t sector[4096];
     int i, k, j;
     for (k = 0; k < ZZD_UNITS; k++) ST[k].dev = -1;
     for (i = 0; i < B.ndev; i++) {
@@ -189,15 +189,14 @@ static void sticks_after_scan(void)
         if (!s) continue;                       /* more sticks than units */
         k = (int)(s - ST);
         if (!s->used || s->vid != u->vid || s->pid != u->pid || strcmp(s->serial, u->serial))
-            s->nparts = 0;                      /* a different stick on this unit */
+            { s->nparts = 0; s->what[0] = 0; }  /* a different stick on this unit */
         s->used = 1;
         s->dev = i;
         s->vid = u->vid; s->pid = u->pid;
         strcpy(s->serial, u->serial);
         s->status = zzp_msd_init(&s->msd, &B, i);
         if (s->status != MSD_OK) continue;
-        if (zzp_msd_read(&s->msd, 0, 1, sector) == MSD_OK)
-            s->nparts = zzp_parse_parts(sector, s->msd.blocks, s->parts);
+        s->nparts = zzp_msd_parts(&s->msd, s->parts, s->what, sizeof(s->what));
     }
     for (k = 0; k < ZZD_UNITS; k++) {
         struct stick *s = &ST[k];
@@ -206,7 +205,9 @@ static void sticks_after_scan(void)
         zzd_set_media(k, &s->msd);
         for (j = 0; j < s->nparts; j++)
             mount_part(k, j);
-        if (!s->nparts) sprintf(mountmsg, "the stick on unit %d has no FAT partition ZZPlug can mount", k);
+        if (!s->nparts)
+            sprintf(mountmsg, "the stick on unit %d has no FAT partition ZZPlug can mount%s%s%s", k,
+                    s->what[0] ? " (it has " : "", s->what, s->what[0] ? "; reformat it as FAT32 to use it here)" : "");
     }
 }
 
@@ -230,6 +231,8 @@ static void write_sticks(FILE *f)
             fprintf(f, "    partition %d: %s, %lu MB from block %lu%s%s%s\n", j + 1, zzp_fat_name(s->parts[j].type),
                     (unsigned long)((uint64_t)s->parts[j].count * s->msd.blksize / 1048576UL), (unsigned long)s->parts[j].start,
                     s->name[j][0] ? " -> " : "", s->name[j], s->name[j][0] ? ":" : "");
+        if (!s->nparts)
+            fprintf(f, "    no FAT partition%s%s%s\n", s->what[0] ? " (it has " : "", s->what, s->what[0] ? ")" : "");
     }
     if (mountmsg[0]) fprintf(f, "  %s\n", mountmsg);
 }
@@ -628,7 +631,11 @@ static void dev_status(int i, char *s)
         if (!t->used || t->dev != i) continue;
         if (s[0]) strcat(s, ", ");
         if (t->status != MSD_OK) { strcat(s, t->status == MSD_NOMEDIA ? "storage, no medium" : "storage, not ready"); continue; }
-        if (!t->nparts) { strcat(s, "storage, no FAT partition"); continue; }
+        if (!t->nparts) {
+            strcat(s, "storage, no FAT partition");
+            if (t->what[0]) sprintf(s + strlen(s), " (%s)", t->what);
+            continue;
+        }
         strcat(s, "drive");
         for (j = 0; j < t->nparts; j++)
             if (t->name[j][0]) sprintf(s + strlen(s), " %s:", t->name[j]);
@@ -707,6 +714,9 @@ static void detail_dev(struct sbuf *b, int i)
              t->msd.write_protected ? ", write-protected" : "");
         bput(b, "%lu reads, %lu writes, %lu errors\n", (unsigned long)zzd_units[k].reads,
              (unsigned long)zzd_units[k].writes, (unsigned long)zzd_units[k].errors);
+        if (!t->nparts)
+            bput(b, "No FAT partition%s%s%s: reformat it as FAT32 to use it here\n",
+                 t->what[0] ? " (it has " : "", t->what, t->what[0] ? ")" : "");
         for (j = 0; j < t->nparts; j++)
             bput(b, "Partition %d: %s, %lu MB%s%s%s\n", j + 1, zzp_fat_name(t->parts[j].type),
                  (unsigned long)((uint64_t)t->parts[j].count * t->msd.blksize / 1048576UL),

@@ -46,7 +46,10 @@ struct zzp_part {
     uint32_t start, count;
     uint8_t type;               /* MBR type, or 0 for a disk with no partition table (one FAT volume) */
 };
-int  zzp_parse_parts(const uint8_t *sector0, uint32_t disk_blocks, struct zzp_part *out);   /* FAT volumes found */
+int  zzp_parse_parts(const uint8_t *sector0, uint32_t disk_blocks, struct zzp_part *out);   /* FAT volumes found (MBR) */
+/* every FAT volume on the stick: MBR, GPT, or none (one FAT volume); when
+ * there is none, what says what is there instead ("NTFS", "exFAT", ...) */
+int  zzp_msd_parts(struct zzp_msd *m, struct zzp_part *out, char *what, int whatlen);
 const char *zzp_fat_name(uint8_t type);
 
 #endif
