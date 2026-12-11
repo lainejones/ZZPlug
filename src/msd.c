@@ -17,6 +17,8 @@
 #define REQ_GET_MAX_LUN 0xfe
 #define FEATURE_ENDPOINT_HALT 0
 #define DATA_TIMEOUT 5000
+#define XFER_SLICE 1000       /* what one transfer may wait: the firmware's cap */
+#define CBW_TIMEOUT 5000
 #define STATUS_TIMEOUT 10000   /* a card reader can take over a second to answer TEST UNIT READY while it starts the card (Linux allows 30 s) */
 
 static void put32le(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24); }
@@ -41,6 +43,7 @@ static int bulk(struct zzp_msd *m, int in, void *buf, uint32_t len, uint32_t *ac
     struct zzp_dev *d = D(m);
     struct zzp_transport *t = zzp_transport_of(m->b, d);
     struct zzp_xfer x;
+    uint32_t left = timeout;
     int r;
     memset(&x, 0, sizeof(x));
     x.type = XT_BULK;
@@ -50,11 +53,21 @@ static int bulk(struct zzp_msd *m, int in, void *buf, uint32_t len, uint32_t *ac
     x.speed = d->speed;
     x.maxpkt = in ? m->mps_in : m->mps_out;
     x.tt_hub = d->tt_hub; x.tt_port = d->tt_port; x.tt_multi = d->tt_multi; x.tt_think = d->tt_think;
-    x.timeout_ms = timeout;
     x.data = (uint8_t *)buf;
     x.len = len;
-    m->b->xfers++;
-    r = t->xfer(t->ctx, &x);
+    /* The ZZ9000 firmware ends every transfer after a second whatever is asked
+     * for (ZZUSB_PROXY_MAX_TIMEOUT_MS). A longer wait is that second again and
+     * again while nothing has moved: the device only said "not yet", so no
+     * data and no toggle is lost. A card reader starting its card takes this. */
+    for (;;) {
+        x.timeout_ms = (uint16_t)(left > XFER_SLICE ? XFER_SLICE : left);
+        x.actual = 0;
+        m->b->xfers++;
+        r = t->xfer(t->ctx, &x);
+        if (r != XS_TIMEOUT || x.actual || left <= XFER_SLICE) break;
+        left -= XFER_SLICE;
+        m->waits++;
+    }
     if (r != XS_OK) m->b->errors++;
     if (actual) *actual = x.actual;
     return r;
@@ -96,7 +109,7 @@ int zzp_msd_scsi(struct zzp_msd *m, const uint8_t *cdb, int cdblen, void *data, 
     memcpy(cbw + 15, cdb, (size_t)cdblen);
 
     m->phase = "sending the command";
-    r = bulk(m, 0, cbw, 31, NULL, 1000);
+    r = bulk(m, 0, cbw, 31, NULL, CBW_TIMEOUT);
     if (r == XS_STALL) { reset_recovery(m); return MSD_PROTOCOL; }
     if (r != XS_OK) return r;
 
@@ -151,13 +164,47 @@ static void trimcopy(char *dst, const uint8_t *src, int n)
     while (n > 0 && dst[n - 1] == ' ') dst[--n] = 0;
 }
 
+/* one logical unit: what it is, and whether its medium is there */
+static int probe_lun(struct zzp_msd *m, uint8_t lun)
+{
+    struct zzp_transport *t = zzp_transport_of(m->b, D(m));
+    uint8_t buf[36];
+    uint32_t got = 0;
+    int i, r;
+
+    m->lun = lun;
+    m->sense_key = m->asc = m->ascq = 0;
+    {   /* INQUIRY */
+        uint8_t cdb[6] = { 0x12, 0, 0, 0, 36, 0 };
+        m->step = "INQUIRY";
+        memset(buf, 0, sizeof(buf));
+        r = checked(m, zzp_msd_scsi(m, cdb, 6, buf, 36, 1, &got));
+        if (r != MSD_OK) return r;
+        if ((buf[0] & 0xe0) == 0x60) return MSD_NOMEDIA;   /* no such unit */
+        m->removable = (buf[1] & 0x80) ? 1 : 0;
+        trimcopy(m->vendor, buf + 8, 8);
+        trimcopy(m->product, buf + 16, 16);
+    }
+    /* TEST UNIT READY until the medium is there (the first one usually reports a unit attention) */
+    for (i = 0; i < 20; i++) {
+        uint8_t cdb[6] = { 0x00, 0, 0, 0, 0, 0 };
+        m->step = "TEST UNIT READY";
+        r = checked(m, zzp_msd_scsi(m, cdb, 6, NULL, 0, 0, NULL));
+        if (r == MSD_OK) break;
+        if (r == MSD_FAILED && m->sense_key == 2 && m->asc == 0x3a) return MSD_NOMEDIA;   /* medium not present */
+        if (r == XS_TIMEOUT) break;             /* no answer in STATUS_TIMEOUT: don't hold ZZPlug for minutes */
+        t->delay_ms(t->ctx, 100);
+    }
+    return r;
+}
+
 int zzp_msd_init(struct zzp_msd *m, struct zzp_bus *b, int dev)
 {
     const struct zzp_dev *d = &b->dev[dev];
     const struct zzp_if *f;
     uint8_t buf[36], lun = 0;
     uint32_t got = 0;
-    int i, r, tmo, fi = zzp_msd_find(d);
+    int i, r = MSD_NOMEDIA, l, nomedia = 0, fi = zzp_msd_find(d);
 
     memset(m, 0, sizeof(*m));
     m->b = b;
@@ -176,30 +223,18 @@ int zzp_msd_init(struct zzp_msd *m, struct zzp_bus *b, int dev)
     /* how many logical units: many sticks stall this, which means one */
     m->step = "GET_MAX_LUN"; m->phase = "";
     m->lun_reply = zzp_control(b, d, RT_IN | RT_CLASS | RT_INTERFACE, REQ_GET_MAX_LUN, 0, m->iface, &lun, 1, &got);
-    if (m->lun_reply == XS_OK && got == 1)
+    if (m->lun_reply == XS_OK && got == 1 && lun < 16)
         m->max_lun = lun;
 
-    {   /* INQUIRY */
-        m->step = "INQUIRY";
-        uint8_t cdb[6] = { 0x12, 0, 0, 0, 36, 0 };
-        memset(buf, 0, sizeof(buf));
-        r = checked(m, zzp_msd_scsi(m, cdb, 6, buf, 36, 1, &got));
-        if (r != MSD_OK) return r;
-        m->removable = (buf[1] & 0x80) ? 1 : 0;
-        trimcopy(m->vendor, buf + 8, 8);
-        trimcopy(m->product, buf + 16, 16);
-    }
-    /* TEST UNIT READY until the medium is there (the first one usually reports a unit attention) */
-    for (i = 0, tmo = 0; i < 20; i++) {
-        uint8_t cdb[6] = { 0x00, 0, 0, 0, 0, 0 };
-        m->step = "TEST UNIT READY";
-        r = checked(m, zzp_msd_scsi(m, cdb, 6, NULL, 0, 0, NULL));
+    /* a card reader has one logical unit per slot: take the first with a card in it */
+    for (l = 0; l <= m->max_lun; l++) {
+        r = probe_lun(m, (uint8_t)l);
+        if (l < MSD_LUNS) m->lun_res[l] = r;
         if (r == MSD_OK) break;
-        if (r == MSD_FAILED && m->sense_key == 2 && m->asc == 0x3a) return MSD_NOMEDIA;   /* medium not present */
-        if (r == XS_TIMEOUT && ++tmo >= 2) break;  /* a device that never answers: don't hold ZZPlug for minutes */
-        zzp_transport_of(b, &b->dev[m->dev])->delay_ms(zzp_transport_of(b, &b->dev[m->dev])->ctx, 100);
+        if (r != MSD_NOMEDIA && r != MSD_FAILED) break;    /* the device stopped answering: the other slots won't either */
+        if (r == MSD_NOMEDIA) nomedia = 1;
     }
-    if (r != MSD_OK) return r;
+    if (r != MSD_OK) return nomedia ? MSD_NOMEDIA : r;
     {   /* READ CAPACITY(10) */
         m->step = "READ CAPACITY";
         uint8_t cdb[10] = { 0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0 };

@@ -12,6 +12,8 @@
 
 #define MSD_CHUNK 16384         /* one command moves at most this much (the mailbox's staging area) */
 
+#define MSD_LUNS 8              /* units (card slots) remembered for the status */
+
 struct zzp_msd {
     struct zzp_bus *b;
     int dev;                    /* index in the bus */
@@ -24,9 +26,11 @@ struct zzp_msd {
     uint8_t sense_key, asc, ascq;   /* from the last failed command */
     char vendor[9], product[17];
     uint32_t resets;            /* reset recoveries done */
+    uint32_t waits;             /* transfers waited on past the firmware's one second */
     const char *step;           /* the setup step or command being done, and its phase: */
     const char *phase;          /* where the last failure was (shown in ZZPlug's status) */
     int lun_reply;              /* GET_MAX_LUN: the transfer status (XS_*) */
+    int lun_res[MSD_LUNS];      /* what each unit said when it was tried (MSD_* or XS_*); unit .lun is the one in use */
 };
 
 /* errors (besides the transport's XS_*) */

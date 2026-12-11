@@ -12,6 +12,7 @@ USB port, or plug into the A314's Raspberry Pi, and your devices work:
                CD32 pad; ZZPlugPrefs sets each pad's buttons
   USB sticks   FAT sticks (MBR, GPT or none) mount as USB0:, USB1:, ...
                (CrossDOS or fat95); NTFS and exFAT sticks are named, not mounted
+               a card reader mounts the card in its first slot that has one
   hubs         USB 2.0 hubs, devices found and lost as they are plugged
 
 Install: double-click Install_ZZPlug. It copies ZZPlug to C: and ZZPlugPrefs
@@ -53,7 +54,8 @@ again every 5 seconds, so it may be loaded after ZZPlug starts. To make
 ZZPlug open it itself:
   SetEnv ZZPlug.a314 on
   Copy ENV:ZZPlug.a314 ENVARC:
-Tested so far with a mouse on an A1200's clockport A314.
+Tested so far with a mouse on an A1200's clockport A314 and a card reader
+on an A4000's TF4060.
 
 Games that read the joystick hardware directly (most WHDLoad games) don't see
 a USB pad; programs that ask lowlevel.library do.

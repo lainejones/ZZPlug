@@ -234,8 +234,11 @@ static void write_sticks(FILE *f)
         fprintf(f, "  %s unit %d: ", ZZD_NAME, k);
         if (s->dev < 0) { fprintf(f, "unplugged\n"); continue; }
         if (s->status != MSD_OK) {
-            fprintf(f, "not ready (%s, sense %d/%02X/%02X)\n", s->status == MSD_NOMEDIA ? "no medium" : zzp_status_name(s->status),
-                    s->msd.sense_key, s->msd.asc, s->msd.ascq);
+            if (s->status == MSD_NOMEDIA && s->msd.max_lun)
+                fprintf(f, "no card in any of its %d slots\n", s->msd.max_lun + 1);
+            else
+                fprintf(f, "not ready (%s, sense %d/%02X/%02X)\n", s->status == MSD_NOMEDIA ? "no medium" : zzp_status_name(s->status),
+                        s->msd.sense_key, s->msd.asc, s->msd.ascq);
             fprintf(f, "    stopped at %s%s%s; GET_MAX_LUN: %s, %d LUNs\n", s->msd.step ? s->msd.step : "the start",
                     s->msd.phase && s->msd.phase[0] ? ", " : "", s->msd.phase ? s->msd.phase : "",
                     zzp_status_name(s->msd.lun_reply), s->msd.max_lun + 1);
@@ -244,6 +247,8 @@ static void write_sticks(FILE *f)
         fprintf(f, "%s %s, %lu MB%s; %lu reads, %lu writes, %lu errors\n", s->msd.vendor, s->msd.product,
                 (unsigned long)((uint64_t)s->msd.blocks * s->msd.blksize / 1048576UL), s->msd.write_protected ? ", write-protected" : "",
                 (unsigned long)zzd_units[k].reads, (unsigned long)zzd_units[k].writes, (unsigned long)zzd_units[k].errors);
+        if (s->msd.max_lun)
+            fprintf(f, "    card reader: the card in slot %d of %d\n", s->msd.lun + 1, s->msd.max_lun + 1);
         for (j = 0; j < s->nparts; j++)
             fprintf(f, "    partition %d: %s, %lu MB from block %lu%s%s%s\n", j + 1, zzp_fat_name(s->parts[j].type),
                     (unsigned long)((uint64_t)s->parts[j].count * s->msd.blksize / 1048576UL), (unsigned long)s->parts[j].start,

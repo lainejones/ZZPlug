@@ -229,15 +229,38 @@ int main(void)
         S.dev[f].tur_no_status = 1;
         S.dev[f].no_status_count = 0;
         r = zzp_msd_init(&ms, &B, fi);
-        CHECK(r == MSD_OK && S.dev[f].no_status_count == 1 && S.dev[f].resets >= 1,
-              "one TEST UNIT READY without a status: reset, tried again, ready");
+        CHECK(r == MSD_OK && S.dev[f].no_status_count == 1 && S.dev[f].resets == 0 && ms.waits == 1,
+              "a status that takes over a second (the firmware's limit for one transfer): waited for, no reset, ready");
         S.dev[f].tur_no_status = 100;
         S.dev[f].no_status_count = 0;
         r = zzp_msd_init(&ms, &B, fi);
-        CHECK(r == XS_TIMEOUT && S.dev[f].no_status_count == 2 && !strcmp(ms.step, "TEST UNIT READY") &&
+        CHECK(r == XS_TIMEOUT && S.dev[f].no_status_count == 10 && !strcmp(ms.step, "TEST UNIT READY") &&
               !strcmp(ms.phase, "reading its status") && ms.lun_reply == XS_STALL,
-              "a device that never answers: given up after two, and it says where");
+              "a device that never answers: given up after ten seconds, and it says where");
         S.dev[f].tur_no_status = 0;
+
+        /* a card reader with four slots: the card is found in whichever one it is in */
+        sim_disk(&S.dev[f], 4096, 1, 0x0c);
+        S.dev[f].luns = 4;
+        S.dev[f].card_lun = 2;
+        r = zzp_msd_init(&ms, &B, fi);
+        CHECK(r == MSD_OK && ms.max_lun == 3 && ms.lun == 2 && ms.blocks == 4096 &&
+              ms.lun_res[0] == MSD_NOMEDIA && ms.lun_res[1] == MSD_NOMEDIA && ms.lun_res[2] == MSD_OK,
+              "four slots, the card in the third: that one is used");
+        r = zzp_msd_read(&ms, 0, 1, buf);
+        CHECK(r == MSD_OK && buf[510] == 0x55 && S.dev[f].cbw[13] == 2, "and its blocks are read from that slot");
+        S.dev[f].card_lun = 0;
+        S.dev[f].attention = 1;
+        S.dev[f].tur_no_status = 1;
+        S.dev[f].resets = 0;
+        r = zzp_msd_init(&ms, &B, fi);
+        CHECK(r == MSD_OK && ms.lun == 0 && ms.waits == 1 && S.dev[f].resets == 0,
+              "the card in the first slot, the reader slow to start it (11B0:6368): ready without a reset");
+        S.dev[f].card_lun = -1;
+        r = zzp_msd_init(&ms, &B, fi);
+        CHECK(r == MSD_NOMEDIA && ms.lun_res[3] == MSD_NOMEDIA, "no card in any slot: no medium, every slot asked");
+        S.dev[f].luns = 0;
+        S.dev[f].card_lun = 0;
 
         /* what zzp_msd_parts finds on sticks formatted elsewhere */
         {

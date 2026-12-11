@@ -148,6 +148,11 @@ static int scsi_cmd(struct sim_dev *d)
     uint32_t lba = ((uint32_t)cdb[2] << 24) | ((uint32_t)cdb[3] << 16) | ((uint32_t)cdb[4] << 8) | cdb[5];
     uint32_t n = (uint32_t)(cdb[7] << 8) | cdb[8];
     d->status = 0;
+    if (d->luns && d->cbw[13] != d->card_lun && cdb[0] != 0x03 && cdb[0] != 0x12) {
+        d->sense[0] = 2; d->sense[1] = 0x3a; d->sense[2] = 0;   /* an empty slot: not ready, medium not present */
+        d->status = 1;
+        return 0;
+    }
     if (d->attention && cdb[0] != 0x03 && cdb[0] != 0x12) {
         d->attention = 0;
         d->sense[0] = 6; d->sense[1] = 0x28; d->sense[2] = 0;   /* unit attention: medium may have changed */
@@ -238,6 +243,7 @@ static int sim_xfer(void *ctx, struct zzp_xfer *x)
     if (x->type == XT_BULK && d->kind == SIM_FLASH && d->disk) return sim_bulk(s, d, x);
     if (x->type != XT_CONTROL || x->ep != 0) return XS_STALL;
     if (d->kind == SIM_FLASH && (rt & 0x60) == RT_CLASS) {
+        if (req == 0xfe && d->luns) { x->data[0] = (uint8_t)(d->luns - 1); x->actual = 1; return XS_OK; }
         if (req == 0xfe) return XS_STALL;                      /* GET_MAX_LUN: like most sticks */
         if (req == 0xff) { d->resets++; d->phase = 0; return XS_OK; }
     }
