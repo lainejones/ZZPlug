@@ -53,17 +53,19 @@ driver for it yet.
 
 ## Compared with Poseidon
 
-Measured with ZZPlug 0.9.4 (before WiFi) on an A4000 (TF4060, AmigaOS 3.2, ZZ9000 firmware 2.9) with a powered
-USB 2.0 hub on the ZZ9000's port and nothing else plugged in: free memory
-(`Avail FLUSH`) with neither running, then with one of them started.
+Measured on an A4000 (TF4060, AmigaOS 3.2) with a powered USB 2.0 hub on the
+ZZ9000's port and nothing else plugged in: free memory (`Avail FLUSH`) with
+neither running, then with one of them started. ZZPlug 0.9.6 was measured
+with ZZ9000 firmware 3.0 and the A314 bridge connected; Poseidon with
+firmware 2.9.
 
 | | ZZPlug | Poseidon 4.5 + `zzusbhw.device` 2.1 |
 |---|---|---|
-| Memory while running | 328 KB (fast RAM) | 1,781 KB (fast RAM) |
+| Memory while running | 423 KB (fast RAM); 17 KB more with a WiFi adapter joined | 1,781 KB (fast RAM) |
 | Tasks | 1 | 6 |
-| Files | `C:ZZPlug` (140 KB with 0.9.6); ZZPlugPrefs is optional | poseidon.library, the hardware driver, one class file per kind of device, Trident, the stack loader |
+| Files | `C:ZZPlug` (140 KB); ZZPlugPrefs and ZZWiFi are optional | poseidon.library, the hardware driver, one class file per kind of device, Trident, the stack loader |
 | Setting up | None: start it and plug in | Trident: find the hardware, add the classes, save |
-| Also drives the A314's Pi | Yes, in the same 328 KB | Needs a second hardware driver |
+| Also drives the A314's Pi | Yes, in the same 423 KB | Needs a second hardware driver |
 
 The Poseidon figure is a real install's saved setup, which loads all 24 of its
 classes. With only the hub, HID and mass storage classes it would need less:
