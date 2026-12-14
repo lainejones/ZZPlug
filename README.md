@@ -160,6 +160,79 @@ kind of pad keeps its own layout.
 
 ![The game pad window with an N64-style pad: A is fire](docs/gamepad-window.png)
 
+### WiFi and ZZWiFi (new in 0.9.6)
+
+ZZPlug drives one kind of USB WiFi adapter: the **D-Link DWA-131 rev A1**
+(Realtek RTL8188SU/RTL8192SU, USB ID 07D1:3303), on the ZZ9000 behind a USB
+2.0 hub. It needs Realtek's firmware, `rtl8712u.bin`, which comes in the
+package; the installer puts it in `DEVS:ZZPlug`.
+
+**ZZWiFi** (in `SYS:Prefs`) chooses the networks to join:
+
+1. Plug the adapter in and open ZZWiFi. The top line names the adapter
+   and what it is doing (for example "joined homelan"). The list shows the
+   networks around: signal, channel, security and name. Networks you saved
+   are marked "saved". **Scan** looks again.
+2. Click a network, or type its name under **Network** for a hidden one.
+   Then type its password under **Passphrase**.
+3. **Save** keeps it for good (`ENV:` and `ENVARC:`), **Use** keeps it until
+   the next reboot, **Cancel** changes nothing. **Forget** drops the
+   selected network. Up to 16 networks can be saved.
+
+ZZPlug then joins the first saved network it finds, by itself, at boot too,
+and joins again when the connection drops. The password itself is not
+stored: only the WPA2 key worked out from it, in `ENVARC:ZZPlug.wifi`. That
+key still lets anyone join the network, so keep the file to yourself.
+Working out the key takes about a second on a 68060 and about 20 seconds on
+a 14 MHz 68020.
+
+What works: WPA2-PSK (AES/CCMP) and open networks (open ones are untested
+so far). Not supported: WPA3-only, WPA2-Enterprise and WEP networks. A
+WPA2/WPA3 network joins with WPA2.
+
+From a Shell:
+
+```
+ZZPlug WIFI            how the WiFi is doing, and the last list of networks
+ZZPlug WIFI SCAN       look for networks now
+ZZPlug WIFI JOIN       try to join a saved network now
+```
+
+**The network side:** the adapter is `zzwifi.device`, unit 0, an
+Ethernet-style SANA-II device, for PrismNet, Roadshow or another TCP/IP
+stack. Until ZZPlug has joined, frames sent to it are dropped, as with an
+unplugged cable. Tested with PrismNet (DHCP at boot) and Roadshow on an
+A4000. To have it at boot with DHCP under PrismNet:
+
+1. Start ZZPlug **before** the network stack in `S:User-Startup`, and wait
+   for it. The installer puts ZZPlug's lines at the end, so move them up by
+   hand:
+
+   ```
+   Run >NIL: C:ZZPlug START QUIET
+   C:ZZPlug WAIT=20 >NIL:
+   ```
+
+   `WAIT` returns once ZZPlug has started the adapter, or after 20 seconds.
+2. Make `ENVARC:PrismNet/interfaces/wifi0` with:
+
+   ```
+   DEVICE=zzwifi.device UNIT=0
+   CONFIG=DHCP
+   STALL=10000
+   ```
+
+3. Give PrismNet more than `START`'s 10 seconds to come up: with a second
+   interface it can need about that long at boot.
+
+The address arrives a few seconds after ZZPlug joins. With a fixed address
+instead:
+
+```
+PrismNet:  NetCtl IFUP wifi0 DEVICE=zzwifi.device ADDRESS=a.b.c.d NETMASK=...
+Roadshow:  AddNetInterface <a file with device=zzwifi.device and the address>
+```
+
 ### Settings (ENV:, saved to ENVARC: by ZZPlugPrefs)
 
 | Variable | Meaning |
