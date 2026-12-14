@@ -1,6 +1,6 @@
 ; -------------------------------------------------------------------------
 ; ZZPlug - Installer script
-; Installs ZZPlug (C:), ZZPlugPrefs (SYS:Prefs) and the test tools, and
+; Installs ZZPlug (C:), ZZPlugPrefs and ZZWiFi (SYS:Prefs) and the test tools, and
 ; starts ZZPlug at boot from S:User-Startup. Run it again to update or to
 ; remove ZZPlug.
 ; -------------------------------------------------------------------------
@@ -38,9 +38,9 @@
     (if (= 0 (askbool (prompt "Remove ZZPlug from this Amiga?\n\n"
                               "ZZPlug stops now and USB devices on the ZZ9000 and the A314 "
                               "stop working. "
-                              "Its settings go too: the game pads' buttons and the FAT "
-                              "filesystem choice.")
-                      (help "ZZPlug, ZZPlugPrefs and the ZZPlug drawer are deleted, the "
+                              "Its settings go too: the game pads' buttons, the FAT "
+                              "filesystem choice and the saved WiFi networks.")
+                      (help "ZZPlug, ZZPlugPrefs, ZZWiFi and the ZZPlug drawer are deleted, the "
                             "line that starts ZZPlug is taken out of S:User-Startup and "
                             "ZZPlug's settings are deleted.")
                       (choices "Remove" "Cancel") (default 0)))
@@ -55,6 +55,8 @@
     (if (exists "C:ZZPlug" (noreq)) (delete "C:ZZPlug"))
     (if (exists "SYS:Prefs/ZZPlugPrefs" (noreq)) (delete "SYS:Prefs/ZZPlugPrefs"))
     (if (exists "SYS:Prefs/ZZPlugPrefs.info" (noreq)) (delete "SYS:Prefs/ZZPlugPrefs.info"))
+    (if (exists "SYS:Prefs/ZZWiFi" (noreq)) (delete "SYS:Prefs/ZZWiFi"))
+    (if (exists "SYS:Prefs/ZZWiFi.info" (noreq)) (delete "SYS:Prefs/ZZWiFi.info"))
     (if (<> toolsdir "")
       (
         (if (exists toolsdir (noreq)) (run (cat "Delete >NIL: \"" toolsdir "\" ALL QUIET")))
@@ -78,7 +80,7 @@
                                 "A drawer \"ZZPlug\" is made there, with the README and "
                                 "two test tools: JoyTest (game pads) and KeyTest (keyboards).")
                         (help "Any drawer you open from Workbench, for example SYS:Tools.\n\n"
-                              "ZZPlug itself goes to C: and ZZPlugPrefs to SYS:Prefs.")
+                              "ZZPlug itself goes to C:, ZZPlugPrefs and ZZWiFi to SYS:Prefs.")
                         (default (if (exists "SYS:Tools" (noreq)) "SYS:Tools" "SYS:")))
                 "ZZPlug")))
 
@@ -110,6 +112,10 @@
            (help @copyfiles-help)
            (source "Prefs/ZZPlugPrefs") (dest "SYS:Prefs") (nogauge) (infos))
 (run "Protect >NIL: SYS:Prefs/ZZPlugPrefs +rwed")
+(copyfiles (prompt "Copying ZZWiFi to SYS:Prefs")
+           (help @copyfiles-help)
+           (source "Prefs/ZZWiFi") (dest "SYS:Prefs") (nogauge) (infos))
+(run "Protect >NIL: SYS:Prefs/ZZWiFi +rwed")
 (complete 50)
 ; the drawer gets this Workbench's own drawer icon (ENV:Sys/def_drawer.info)
 (if (not (exists toolsdir (noreq))) (makedir toolsdir (infos)))
@@ -146,7 +152,7 @@
 (complete 100)
 
 (message "ZZPlug @VER@ is installed and running.\n\n"
-         "ZZPlug is in C:, ZZPlugPrefs in SYS:Prefs, the test tools and the README in "
+         "ZZPlug is in C:, ZZPlugPrefs and ZZWiFi in SYS:Prefs, the test tools and the README in "
          toolsdir ".\n\n"
          "On the ZZ9000, mice, keyboards and game pads need a USB 2.0 hub between "
          "them and the card; USB sticks can also go straight into its port. "

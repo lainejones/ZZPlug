@@ -17,9 +17,13 @@ USB port, or plug into the A314's Raspberry Pi, and your devices work:
                its own name (CF0:), with FFS, PFS3 or SFS as installed, or
                the filesystem stored on the disk
   hubs         USB 2.0 hubs, devices found and lost as they are plugged
+  WiFi         (started, not finished) a D-Link DWA-131 rev A1 / Realtek
+               RTL8188SU-RTL8192SU stick: ZZPlug starts it and scans for
+               networks; ZZWiFi keeps their passwords. Joining a network
+               and TCP/IP over it come in a later version. See below.
 
 Install: double-click Install_ZZPlug. It copies ZZPlug to C: and ZZPlugPrefs
-to SYS:Prefs, puts this README and the test tools in a ZZPlug drawer where
+and ZZWiFi to SYS:Prefs, puts this README and the test tools in a ZZPlug drawer where
 you say, and starts ZZPlug at boot from S:User-Startup. Run it again to
 update or to remove.
 
@@ -47,6 +51,17 @@ Using it, from a Shell:
   ZZPlug DIAG [ALL]        the ZZ9000 firmware's USB diagnostic page
   ZZPlug DUMP              record a device ZZPlug does not know yet, for
                            a bug report (or Record a device... in ZZPlugPrefs)
+  ZZPlug WIFI SCAN         the WiFi networks around (ZZPlug WIFI: the last list)
+
+WiFi (new, not finished): the adapter needs Realtek's firmware, which is not
+part of ZZPlug (Realtek's licence allows passing it on unchanged, not mixing
+it into GPL code). Get rtlwifi/rtl8712u.bin from the linux-firmware
+collection (kernel.org) and copy it to DEVS:ZZPlug/rtl8712u.bin, then plug
+the adapter in. ZZWiFi (SYS:Prefs) lists the networks; pick one, type its
+password and Save. The password itself is not stored: only the WPA2 key made
+from it, in ENVARC:ZZPlug.wifi. That key still joins the network, so keep
+the file to yourself. Working out a key takes a second on a 68060 and about
+20 seconds on a 14 MHz 68020.
 
 A314 (new in 0.9): ZZPlug also uses the USB devices plugged into the
 Raspberry Pi of an A314 (or a TF4060), through the Pi's usbhw service
@@ -66,6 +81,7 @@ a USB pad; programs that ask lowlevel.library do.
 What is where:
   C/ZZPlug                     the USB stack (to C:)
   Prefs/ZZPlugPrefs            the prefs editor (to SYS:Prefs)
+  Prefs/ZZWiFi                 the WiFi networks and their passwords (to SYS:Prefs)
   Tools/JoyTest                prints what lowlevel.library reads from a port
   Tools/KeyTest                records every key a window gets
   LICENSE                      GNU GPL version 3
