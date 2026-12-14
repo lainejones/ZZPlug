@@ -169,6 +169,11 @@ package; the installer puts it in `DEVS:ZZPlug`.
 
 **ZZWiFi** (in `SYS:Prefs`) chooses the networks to join:
 
+![ZZWiFi on an A4000: the adapter joined to a saved network, the networks around listed](docs/zzwifi.png)
+
+*ZZWiFi on an A4000: the adapter has joined the saved network; one
+neighbour's network name is blanked out here.*
+
 1. Plug the adapter in and open ZZWiFi. The top line names the adapter
    and what it is doing (for example "joined homelan"). The list shows the
    networks around: signal, channel, security and name. Networks you saved
