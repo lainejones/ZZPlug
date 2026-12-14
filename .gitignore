@@ -4,3 +4,4 @@ build/
 CLAUDE.md
 dist/
 __pycache__/
+firmware/
