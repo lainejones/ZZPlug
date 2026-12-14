@@ -76,6 +76,33 @@ static void boot_fat(uint8_t *s, int fat32)
     sig(s);
 }
 
+/* Amiga hardblocks: big-endian, SummedLongs 128 (64 for RDSK/PART/FSHD), checksum at +8 */
+static void be32p(uint8_t *p, uint32_t v) { p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16); p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v; }
+static uint32_t be32g(const uint8_t *p) { return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3]; }
+static void hb(uint8_t *s, const char *id, uint32_t longs, uint32_t next)
+{
+    uint32_t i, sum = 0;
+    memcpy(s, id, 4); be32p(s + 4, longs); be32p(s + 12, 7); be32p(s + 16, next);
+    be32p(s + 8, 0);
+    for (i = 0; i < longs; i++) sum += be32g(s + 4 * i);
+    be32p(s + 8, (uint32_t)-sum);
+}
+static void rdb_disk(uint8_t *d, uint32_t partlist, uint32_t fslist)
+{
+    be32p(d + 28, partlist); be32p(d + 32, fslist);
+    be32p(d + 64, 64); be32p(d + 68, 1); be32p(d + 72, 1);   /* (cyls, sectors, heads: not used) */
+    hb(d, "RDSK", 64, 0xffffffff);
+}
+static void rdb_part(uint8_t *s, const char *name, uint32_t flags, uint32_t heads, uint32_t secs,
+                     uint32_t lo, uint32_t hi, uint32_t dostype, uint32_t next)
+{
+    s[36] = (uint8_t)strlen(name); memcpy(s + 37, name, strlen(name));
+    be32p(s + 20, flags);
+    be32p(s + 128, 16); be32p(s + 132, 128); be32p(s + 140, heads); be32p(s + 144, 1); be32p(s + 148, secs);
+    be32p(s + 152, 2); be32p(s + 164, lo); be32p(s + 168, hi); be32p(s + 172, 30); be32p(s + 192, dostype);
+    hb(s, "PART", 64, next);
+}
+
 static void boot_ntfs(uint8_t *s)
 {
     s[0] = 0xeb; s[1] = 0x52; s[2] = 0x90;
@@ -294,6 +321,61 @@ int main(void)
             zzp_msd_init(&ms, &B, fi);
             k = zzp_msd_parts(&ms, parts, what, sizeof(what));
             CHECK(k == 1 && parts[0].start == 4001 && parts[0].type == 0x01, "GPT: a small FAT volume is FAT12, and found");
+
+            /* Amiga disks: an RDB in block 1 (like the CF card), two partitions, one marked no-mount,
+             * FFS 47.4 stored as an FSHD with two LSEG blocks */
+            {
+                char kb[40];
+                uint8_t code[1024];
+                uint32_t fse[12], len;
+                d = blank_disk(&S.dev[f], 4096);
+                rdb_disk(d + 512, 2, 5);
+                rdb_part(d + 2 * 512, "CF0", 0, 4, 8, 2, 63, 0x444f5303, 3);     /* 32 blocks a cylinder: 64..2047 */
+                rdb_part(d + 3 * 512, "HIDE", 2, 4, 8, 64, 100, 0x444f5301, 4);  /* PBFF_NOMOUNT */
+                rdb_part(d + 4 * 512, "Work", 0, 4, 8, 64, 127, 0x50465303, 0xffffffff);   /* PFS\3, no filesystem stored */
+                be32p(d + 5 * 512 + 32, 0x444f5303); be32p(d + 5 * 512 + 36, 0x002f0004);
+                be32p(d + 5 * 512 + 40, 0x180); be32p(d + 5 * 512 + 72, 6); be32p(d + 5 * 512 + 76, 0xffffffff);
+                hb(d + 5 * 512, "FSHD", 64, 0xffffffff);
+                memset(d + 6 * 512 + 20, 0xa1, 492); hb(d + 6 * 512, "LSEG", 128, 7);
+                memset(d + 7 * 512 + 20, 0xb2, 492); hb(d + 7 * 512, "LSEG", 128, 0xffffffff);
+                zzp_msd_init(&ms, &B, fi);
+                k = zzp_msd_parts(&ms, parts, what, sizeof(what));
+                CHECK(k == 2 && parts[0].type == ZZP_PART_AMIGA && !strcmp(parts[0].pname, "CF0") && parts[0].start == 64
+                      && parts[0].count == 62 * 32 && parts[0].env[ZZP_DE_DOSTYPE] == 0x444f5303 && parts[0].env[0] == 16
+                      && !strcmp(parts[1].pname, "Work") && parts[1].start == 64 * 32 && parts[1].count == 64 * 32,
+                      "RDB: CF0 and Work are found with their geometry, HIDE (no-mount) is left out");
+                CHECK(parts[0].fshd == 5 && parts[0].fs_version == 0x002f0004 && parts[1].fshd == 0xffffffff,
+                      "RDB: CF0's DOS\\3 has FFS 47.4 stored with it, Work's PFS\\3 has none");
+                CHECK(!strcmp(zzp_part_kind(&parts[0], kb), "Amiga FFS (DOS\\3)") && !strcmp(zzp_part_kind(&parts[1], kb), "PFS (PFS\\3)"),
+                      "RDB: the partitions are named by their DosType");
+                len = zzp_rdb_loadfs(&ms, parts[0].fshd, code, sizeof(code), fse);
+                CHECK(len == 984 && code[0] == 0xa1 && code[491] == 0xa1 && code[492] == 0xb2 && code[983] == 0xb2
+                      && fse[0] == 0x444f5303 && fse[1] == 0x002f0004 && fse[2] == 0x180 && fse[10] == 6 && fse[11] == 0xffffffff,
+                      "RDB: the filesystem's code comes from its LSEG blocks in order, with its FSHD fields");
+                CHECK(zzp_rdb_loadfs(&ms, parts[0].fshd, code, 900, fse) == 0, "RDB: a filesystem larger than the buffer is refused");
+                d[7 * 512 + 100] ^= 1;
+                CHECK(zzp_rdb_loadfs(&ms, parts[0].fshd, code, sizeof(code), fse) == 0, "RDB: an LSEG with a bad checksum is refused");
+
+                d = blank_disk(&S.dev[f], 4096);          /* an RDB whose partition runs past the end */
+                rdb_disk(d, 1, 0xffffffff);
+                rdb_part(d + 512, "BIG", 0, 4, 8, 2, 200, 0x444f5303, 0xffffffff);
+                zzp_msd_init(&ms, &B, fi);
+                k = zzp_msd_parts(&ms, parts, what, sizeof(what));
+                CHECK(k == 0 && strstr(what, "past the end"), "RDB: a partition past the end of the disk is not mounted, and said");
+
+                d = blank_disk(&S.dev[f], 4096);          /* a bad RDB checksum: not an RDB */
+                rdb_disk(d, 1, 0xffffffff);
+                d[40] ^= 1;
+                zzp_msd_init(&ms, &B, fi);
+                k = zzp_msd_parts(&ms, parts, what, sizeof(what));
+                CHECK(k == 0 && !strstr(what, "Amiga"), "RDB: a block with a bad checksum is not taken for an RDB");
+
+                d = blank_disk(&S.dev[f], 4096);          /* an Amiga floppy-style disk, no RDB */
+                memcpy(d, "DOS\1", 4);
+                zzp_msd_init(&ms, &B, fi);
+                k = zzp_msd_parts(&ms, parts, what, sizeof(what));
+                CHECK(k == 0 && strstr(what, "Amiga disk without"), "an Amiga disk with no RDB is named");
+            }
 
             d = blank_disk(&S.dev[f], 4096);              /* MBR type 7 holding exFAT */
             mbr_entry(d, 0, 0x07, 2048, 2048); boot_exfat(d + 2048 * 512);

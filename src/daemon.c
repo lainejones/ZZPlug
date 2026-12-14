@@ -30,6 +30,10 @@
 #include <stdarg.h>
 #include <dos/dostags.h>
 #include <dos/dosextens.h>
+#include <dos/filehandler.h>
+#include <resources/filesysres.h>
+#include <libraries/expansion.h>
+#include <proto/expansion.h>
 #include <fcntl.h>
 #include <unistd.h>
 
@@ -106,9 +110,9 @@ struct stick {
     struct zzp_msd msd;
     int status;                 /* MSD_* of the last init */
     int nparts;
-    char what[64];              /* with no FAT partition: what the stick has instead (NTFS, exFAT, ...) */
+    char what[64];              /* with nothing to mount: what the stick has instead (NTFS, exFAT, ...) */
     struct zzp_part parts[MAXPART];
-    char name[MAXPART][12];     /* DOS device name mounted for each part, "" = none */
+    char name[MAXPART][34];     /* DOS device name mounted for each part, "" = none */
     uint32_t mstart[MAXPART], mcount[MAXPART];   /* what that name was mounted with */
 };
 static struct stick ST[ZZD_UNITS];
@@ -184,6 +188,163 @@ static void mount_part(int unit, int j)
             (unsigned long)((uint64_t)p->count * s->msd.blksize / 1048576UL));
 }
 
+/* ---- Amiga (RDB) partitions: a DeviceNode of our own, like a boot ROM makes ---- */
+
+/* the DOS device `name`: 0 = none, 1 = ours (zzusbdisk.device, this unit,
+ * this partition's geometry and DosType), 2 = something else */
+static int dos_name_state(const char *name, int unit, const struct zzp_part *p)
+{
+    struct DosList *dl = LockDosList(LDF_DEVICES | LDF_READ);
+    struct DosList *e = FindDosEntry(dl, (STRPTR)name, LDF_DEVICES);
+    int st = 0;
+    if (e) {
+        ULONG su = (ULONG)e->dol_misc.dol_handler.dol_Startup;
+        struct FileSysStartupMsg *fssm = su > 64 && !(su & 0xc0000000UL) ? (struct FileSysStartupMsg *)BADDR(su) : NULL;
+        st = 2;
+        if (fssm && TypeOfMem(fssm) && fssm->fssm_Unit == (ULONG)unit && fssm->fssm_Device && fssm->fssm_Environ) {
+            const UBYTE *dv = (const UBYTE *)BADDR(fssm->fssm_Device);
+            const ULONG *env = (const ULONG *)BADDR(fssm->fssm_Environ);
+            int n = strlen(ZZD_NAME);
+            if (TypeOfMem((APTR)dv) && TypeOfMem((APTR)env) && (dv[0] == n || (dv[0] == n + 1 && !dv[n + 1])) && !memcmp(dv + 1, ZZD_NAME, n)
+                && env[DE_LOWCYL] == p->env[ZZP_DE_LOWCYL] && env[DE_UPPERCYL] == p->env[ZZP_DE_HIGHCYL]
+                && env[DE_NUMHEADS] == p->env[ZZP_DE_SURFACES] && env[DE_BLKSPERTRACK] == p->env[ZZP_DE_BLKSPERTRACK]
+                && env[DE_TABLESIZE] >= DE_DOSTYPE && env[DE_DOSTYPE] == p->env[ZZP_DE_DOSTYPE])
+                st = 1;
+        }
+    }
+    UnLockDosList(LDF_DEVICES | LDF_READ);
+    return st;
+}
+
+static int is_dos_family(ULONG t) { return (t & 0xffffff00UL) == 0x444f5300UL && (t & 0xff) < 8; }
+
+/* the newest filesystem in FileSystem.resource for DosType t (exact, else for
+ * DOS\0-7 any of the family: FFS serves them all). Only entries whose
+ * seglist is valid (fse_PatchFlags bit 7): OS 3.2 lists DOS\1-7 with
+ * PatchFlags 0, and only its DOS\0 entry carries the ROM FFS's seglist. */
+static struct FileSysEntry *fs_resident(ULONG t)
+{
+    struct FileSysResource *fsr = (struct FileSysResource *)OpenResource((STRPTR)FSRNAME);
+    struct FileSysEntry *e, *best = NULL;
+    int pass;
+    if (!fsr) return NULL;
+    Forbid();
+    for (pass = 0; pass < 2 && !best; pass++)
+        for (e = (struct FileSysEntry *)fsr->fsr_FileSysEntries.lh_Head; e->fse_Node.ln_Succ;
+             e = (struct FileSysEntry *)e->fse_Node.ln_Succ)
+            if ((pass ? is_dos_family(t) && is_dos_family(e->fse_DosType) : e->fse_DosType == t)
+                && (e->fse_PatchFlags & 0x80) && e->fse_SegList && (!best || e->fse_Version > best->fse_Version))
+                best = e;
+    Permit();
+    return best;
+}
+
+/* the filesystem stored in the RDB, loaded and added to FileSystem.resource
+ * (so the next card with it shares it); NULL if it cannot be */
+static struct FileSysEntry *fs_from_rdb(struct stick *s, const struct zzp_part *p, char *why)
+{
+    struct FileSysResource *fsr = (struct FileSysResource *)OpenResource((STRPTR)FSRNAME);
+    static char file[] = "T:ZZPlug-fs";
+    const ULONG max = 512 * 1024;
+    UBYTE *code = AllocMem(max, MEMF_ANY);
+    uint32_t f[12], len;
+    struct FileSysEntry *e = NULL;
+    BPTR fh, seg = 0;
+    if (!code) { strcpy(why, "out of memory for its filesystem"); return NULL; }
+    len = zzp_rdb_loadfs(&s->msd, p->fshd, code, max, f);
+    if (len && (fh = Open((STRPTR)file, MODE_NEWFILE))) {
+        LONG w = Write(fh, code, (LONG)len);
+        Close(fh);
+        if (w == (LONG)len) seg = LoadSeg((STRPTR)file);
+        DeleteFile((STRPTR)file);
+    }
+    FreeMem(code, max);
+    if (!seg) { strcpy(why, len ? "its filesystem would not load" : "its filesystem could not be read from the disk"); return NULL; }
+    if (!(e = AllocMem(sizeof(*e) + 24, MEMF_PUBLIC | MEMF_CLEAR))) { UnLoadSeg(seg); strcpy(why, "out of memory"); return NULL; }
+    memcpy(&e->fse_DosType, f, sizeof(f));       /* fse_DosType .. fse_GlobalVec, as in the FSHD */
+    e->fse_SegList = seg;
+    e->fse_PatchFlags |= 0x80;                   /* the seglist, at least */
+    e->fse_Node.ln_Name = (char *)(e + 1);
+    strcpy(e->fse_Node.ln_Name, "ZZPlug (from an RDB)");
+    if (fsr) { Forbid(); AddHead(&fsr->fsr_FileSysEntries, &e->fse_Node); Permit(); }
+    return e;                                    /* (kept for good: a mounted handler runs from it) */
+}
+
+static void mount_amiga(int unit, int j)
+{
+    struct stick *s = &ST[unit];
+    struct zzp_part *p = &s->parts[j];
+    struct Library *ExpansionBase;
+    struct FileSysEntry *fse;
+    struct DeviceNode *dn;
+    char name[34], base[34], why[64], kind[40], cmd[60];
+    ULONG pkt[4 + ZZP_ENVLEN], dt = p->env[ZZP_DE_DOSTYPE];
+    BPTR seg = 0, in, out;
+    int i, st = 2, k;
+
+    /* the partition's own name; taken by another disk: CF0_1, CF0_2, ... */
+    for (i = k = 0; p->pname[i] && k < 24; i++)
+        if (p->pname[i] > ' ' && p->pname[i] != ':' && p->pname[i] != '/') base[k++] = p->pname[i];
+    base[k] = 0;
+    if (!k) sprintf(base, "USB%d_%d", unit, j);
+    for (i = 0; i < 10; i++) {
+        if (i) sprintf(name, "%s_%d", base, i); else strcpy(name, base);
+        st = dos_name_state(name, unit, p);
+        if (st != 2) break;
+    }
+    if (st == 2) { sprintf(mountmsg, "%s: the name is taken; not mounted", base); return; }
+    if (st == 1) {                               /* mounted before: the disk change is enough */
+        strcpy(s->name[j], name);
+        s->mstart[j] = p->start; s->mcount[j] = p->count;
+        return;
+    }
+
+    fse = fs_resident(dt);
+    if (p->fshd != 0xffffffffUL && (!fse || fse->fse_Version < p->fs_version)) {
+        struct FileSysEntry *r = fs_from_rdb(s, p, why);
+        if (r) fse = r;
+    }
+    if (fse) seg = fse->fse_SegList;
+    else if (is_dos_family(dt)) seg = LoadSeg((STRPTR)"L:FastFileSystem");
+    if (!seg) {
+        sprintf(mountmsg, "%s: no filesystem for %s here; not mounted", name, zzp_part_kind(p, kind));
+        return;
+    }
+    if (!(ExpansionBase = OpenLibrary((STRPTR)"expansion.library", 36))) return;
+    pkt[0] = (ULONG)name;
+    pkt[1] = (ULONG)ZZD_NAME;
+    pkt[2] = (ULONG)unit;
+    pkt[3] = 0;
+    for (i = 0; i < ZZP_ENVLEN; i++) pkt[4 + i] = p->env[i];
+    dn = MakeDosNode(pkt);
+    CloseLibrary(ExpansionBase);
+    if (!dn) { sprintf(mountmsg, "%s: out of memory; not mounted", name); return; }
+    dn->dn_StackSize = 16384;
+    dn->dn_Priority = 10;
+    dn->dn_GlobalVec = (BPTR)-1;
+    if (fse) {                                   /* what the filesystem asks for (fse_PatchFlags) */
+        ULONG *to = (ULONG *)&dn->dn_Type, *from = (ULONG *)&fse->fse_Type;
+        for (i = 0; i < 9; i++)
+            if (fse->fse_PatchFlags & (1UL << i)) to[i] = from[i];
+    }
+    dn->dn_SegList = seg;
+    if (!AddDosEntry((struct DosList *)dn)) { sprintf(mountmsg, "%s: could not be added; not mounted", name); return; }
+    strcpy(s->name[j], name);
+    s->mstart[j] = p->start; s->mcount[j] = p->count;
+    sprintf(mountmsg, "%s: mounted (%s, %lu MB)", name, zzp_part_kind(p, kind),
+            (unsigned long)((uint64_t)p->count * s->msd.blksize / 1048576UL));
+    /* start the filesystem now, so the disk shows on Workbench; in the
+     * background, as it reads the disk through this task. (Not with Info:
+     * on OS 3.2 it answers "object is not of required type" for a device
+     * whose handler has not started, and starts nothing.) */
+    sprintf(cmd, "Dir >NIL: %s:", name);
+    in = Open((STRPTR)"NIL:", MODE_OLDFILE);
+    out = Open((STRPTR)"NIL:", MODE_NEWFILE);
+    if (SystemTags((STRPTR)cmd, SYS_Input, in, SYS_Output, out, SYS_Asynch, TRUE, NP_StackSize, 8192, TAG_DONE) == -1) {
+        Close(in); Close(out);
+    }
+}
+
 /* after a scan: match the storage devices on the bus to units, start them, mount what is new */
 static void sticks_after_scan(void)
 {
@@ -218,9 +379,9 @@ static void sticks_after_scan(void)
         if (s->dev < 0 || s->status != MSD_OK) { zzd_set_media(k, NULL); continue; }
         zzd_set_media(k, &s->msd);
         for (j = 0; j < s->nparts; j++)
-            mount_part(k, j);
+            if (s->parts[j].type == ZZP_PART_AMIGA) mount_amiga(k, j); else mount_part(k, j);
         if (!s->nparts)
-            sprintf(mountmsg, "the stick on unit %d has no FAT partition ZZPlug can mount%s%s%s", k,
+            sprintf(mountmsg, "the stick on unit %d has nothing ZZPlug can mount%s%s%s", k,
                     s->what[0] ? " (it has " : "", s->what, s->what[0] ? "; reformat it as FAT32 to use it here)" : "");
     }
 }
@@ -228,6 +389,7 @@ static void sticks_after_scan(void)
 static void write_sticks(FILE *f)
 {
     int k, j;
+    char kind[40];
     for (k = 0; k < ZZD_UNITS; k++) {
         struct stick *s = &ST[k];
         if (!s->used) continue;
@@ -250,11 +412,11 @@ static void write_sticks(FILE *f)
         if (s->msd.max_lun)
             fprintf(f, "    card reader: the card in slot %d of %d\n", s->msd.lun + 1, s->msd.max_lun + 1);
         for (j = 0; j < s->nparts; j++)
-            fprintf(f, "    partition %d: %s, %lu MB from block %lu%s%s%s\n", j + 1, zzp_fat_name(s->parts[j].type),
+            fprintf(f, "    partition %d: %s, %lu MB from block %lu%s%s%s\n", j + 1, zzp_part_kind(&s->parts[j], kind),
                     (unsigned long)((uint64_t)s->parts[j].count * s->msd.blksize / 1048576UL), (unsigned long)s->parts[j].start,
                     s->name[j][0] ? " -> " : "", s->name[j], s->name[j][0] ? ":" : "");
         if (!s->nparts)
-            fprintf(f, "    no FAT partition%s%s%s\n", s->what[0] ? " (it has " : "", s->what, s->what[0] ? ")" : "");
+            fprintf(f, "    nothing to mount%s%s%s\n", s->what[0] ? " (it has " : "", s->what, s->what[0] ? ")" : "");
         if (zzd_units[k].n32 || zzd_units[k].n64)
             fprintf(f, "    commands: %lu 32-bit, %lu 64-bit; last: command %u at block %lu\n", (unsigned long)zzd_units[k].n32,
                     (unsigned long)zzd_units[k].n64, (unsigned)zzd_units[k].last_cmd, (unsigned long)zzd_units[k].last_block);
@@ -657,7 +819,7 @@ static void dev_status(int i, char *s)
         if (s[0]) strcat(s, ", ");
         if (t->status != MSD_OK) { strcat(s, t->status == MSD_NOMEDIA ? "storage, no medium" : "storage, not ready"); continue; }
         if (!t->nparts) {
-            strcat(s, "storage, no FAT partition");
+            strcat(s, "storage, nothing to mount");
             if (t->what[0]) sprintf(s + strlen(s), " (%s)", t->what);
             continue;
         }
@@ -740,10 +902,10 @@ static void detail_dev(struct sbuf *b, int i)
         bput(b, "%lu reads, %lu writes, %lu errors\n", (unsigned long)zzd_units[k].reads,
              (unsigned long)zzd_units[k].writes, (unsigned long)zzd_units[k].errors);
         if (!t->nparts)
-            bput(b, "No FAT partition%s%s%s: reformat it as FAT32 to use it here\n",
+            bput(b, "Nothing to mount%s%s%s: reformat it as FAT32 to use it here\n",
                  t->what[0] ? " (it has " : "", t->what, t->what[0] ? ")" : "");
         for (j = 0; j < t->nparts; j++)
-            bput(b, "Partition %d: %s, %lu MB%s%s%s\n", j + 1, zzp_fat_name(t->parts[j].type),
+            bput(b, "Partition %d: %s, %lu MB%s%s%s\n", j + 1, zzp_part_kind(&t->parts[j], kind),
                  (unsigned long)((uint64_t)t->parts[j].count * t->msd.blksize / 1048576UL),
                  t->name[j][0] ? ", as " : "", t->name[j], t->name[j][0] ? ":" : "");
     }

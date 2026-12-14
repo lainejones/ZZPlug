@@ -219,7 +219,9 @@ int zzd_mounted(char *name, int max)
         if (!TypeOfMem(fssm) || !fssm->fssm_Device) continue;
         dn = (UBYTE *)BADDR(fssm->fssm_Device);
         if (!TypeOfMem(dn)) continue;
-        if (dn[0] == sizeof(ZZD_NAME) - 1 && !memcmp(dn + 1, ZZD_NAME, dn[0])) {
+        /* (MakeDosNode counts a trailing NUL in the BSTR, Mount does not) */
+        if ((dn[0] == sizeof(ZZD_NAME) - 1 || (dn[0] == sizeof(ZZD_NAME) && !dn[sizeof(ZZD_NAME)]))
+            && !memcmp(dn + 1, ZZD_NAME, sizeof(ZZD_NAME) - 1)) {
             UBYTE *nm = (UBYTE *)BADDR(dl->dol_Name);
             int n = nm[0] < max - 1 ? nm[0] : max - 1;
             memcpy(name, nm + 1, n);

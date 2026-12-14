@@ -13,6 +13,9 @@ USB port, or plug into the A314's Raspberry Pi, and your devices work:
   USB sticks   FAT sticks (MBR, GPT or none) mount as USB0:, USB1:, ...
                (CrossDOS or fat95); NTFS and exFAT sticks are named, not mounted
                a card reader mounts the card in its first slot that has one
+               Amiga disks (RDB, from HDToolBox) mount each partition under
+               its own name (CF0:), with FFS, PFS3 or SFS as installed, or
+               the filesystem stored on the disk
   hubs         USB 2.0 hubs, devices found and lost as they are plugged
 
 Install: double-click Install_ZZPlug. It copies ZZPlug to C: and ZZPlugPrefs
@@ -40,7 +43,7 @@ Using it, from a Shell:
   ZZPlug                   what is plugged in
   ZZPlug LIST VERBOSE      the same with addresses, speeds and endpoints
   ZZPlug START [QUIET]     run it
-  ZZPlug STOP              stop it (refused while a USB stick is mounted)
+  ZZPlug STOP              stop it (refused while a USB disk is mounted)
   ZZPlug DIAG [ALL]        the ZZ9000 firmware's USB diagnostic page
   ZZPlug DUMP              record a device ZZPlug does not know yet, for
                            a bug report (or Record a device... in ZZPlugPrefs)

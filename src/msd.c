@@ -357,6 +357,138 @@ static const char *gpt_kind(const uint8_t *g)
     return "a filesystem ZZPlug does not know";
 }
 
+/* ---- Amiga disks: the Rigid Disk Block (devices/hardblocks.h) ---------------- */
+
+#define RDB_LOCATION_LIMIT 16   /* the RDB is in one of the first 16 blocks */
+#define ID_RDSK 0x5244534bUL
+#define ID_PART 0x50415254UL
+#define ID_FSHD 0x46534844UL
+#define ID_LSEG 0x4c534547UL
+#define PBFF_NOMOUNT 2
+#define NO_BLOCK 0xffffffffUL
+
+/* a hardblock: its id, a sane SummedLongs, and the longs summing to 0 */
+static int rdb_block_ok(const uint8_t *s, uint32_t id, uint32_t blksize)
+{
+    uint32_t n = get32be(s + 4), i, sum = 0;
+    if (get32be(s) != id || n < 5 || n > blksize / 4) return 0;
+    for (i = 0; i < n; i++) sum += get32be(s + 4 * i);
+    return sum == 0;
+}
+
+static int rdb_read(struct zzp_msd *m, uint32_t blk, uint8_t *s, uint32_t id)
+{
+    return blk < m->blocks && zzp_msd_read(m, blk, 1, s) == MSD_OK && rdb_block_ok(s, id, m->blksize);
+}
+
+static int is_dos_family(uint32_t t) { return (t & 0xffffff00UL) == 0x444f5300UL && (t & 0xff) < 8; }
+
+/* the partitions of the RDB, if the disk has one: -1 = no RDB */
+static int rdb_parts(struct zzp_msd *m, struct zzp_part *out, char *what, int whatlen)
+{
+    static uint8_t s[4096];
+    uint32_t b, rdb = NO_BLOCK, part, fslist, fs;
+    int n = 0, guard, i;
+
+    for (b = 0; b < RDB_LOCATION_LIMIT && b < m->blocks; b++)
+        if (zzp_msd_read(m, b, 1, s) == MSD_OK && rdb_block_ok(s, ID_RDSK, m->blksize)) { rdb = b; break; }
+    if (rdb == NO_BLOCK) return -1;
+    part = get32be(s + 28);
+    fslist = get32be(s + 32);
+    for (guard = 0; part != NO_BLOCK && guard < 64; guard++) {
+        struct zzp_part *p = &out[n];
+        uint32_t ts, secbytes, cyl, lo, hi;
+        uint64_t start, count;
+        int len;
+        if (!rdb_read(m, part, s, ID_PART)) { add_what(what, whatlen, "an Amiga partition table ZZPlug could not read"); break; }
+        part = get32be(s + 16);
+        if (n >= MAXPART) { add_what(what, whatlen, "more Amiga partitions than ZZPlug mounts"); break; }
+        if (get32be(s + 20) & PBFF_NOMOUNT) continue;
+        memset(p, 0, sizeof(*p));
+        len = s[36] > 31 ? 31 : s[36];
+        memcpy(p->pname, s + 37, len);
+        p->pname[len] = 0;
+        ts = get32be(s + 128);
+        if (ts < ZZP_DE_HIGHCYL) continue;       /* not even a geometry */
+        if (ts > ZZP_ENVLEN - 1) ts = ZZP_ENVLEN - 1;
+        for (i = 0; i <= (int)ts; i++) p->env[i] = get32be(s + 128 + 4 * i);
+        p->env[0] = ts;
+        if (ts < ZZP_DE_DOSTYPE) p->env[ZZP_DE_DOSTYPE] = 0x444f5300UL;   /* "DOS\0", the old default */
+        secbytes = p->env[ZZP_DE_SIZEBLOCK] * 4;
+        cyl = p->env[ZZP_DE_SURFACES] * p->env[ZZP_DE_BLKSPERTRACK];
+        lo = p->env[ZZP_DE_LOWCYL]; hi = p->env[ZZP_DE_HIGHCYL];
+        if (!secbytes || !cyl || hi < lo) continue;
+        start = (uint64_t)lo * cyl * secbytes / m->blksize;
+        count = (uint64_t)(hi - lo + 1) * cyl * secbytes / m->blksize;
+        if (start >= m->blocks || start + count > m->blocks) { add_what(what, whatlen, "an Amiga partition past the end of the disk"); continue; }
+        p->start = (uint32_t)start;
+        p->count = (uint32_t)count;
+        p->type = ZZP_PART_AMIGA;
+        p->fshd = NO_BLOCK;
+        n++;
+    }
+    /* the filesystems stored in the RDB: the newest for each partition's DosType */
+    for (guard = 0, fs = fslist; fs != NO_BLOCK && guard < 32; guard++) {
+        uint32_t dt, ver;
+        if (!rdb_read(m, fs, s, ID_FSHD)) break;
+        dt = get32be(s + 32); ver = get32be(s + 36);
+        for (i = 0; i < n; i++)
+            if (out[i].env[ZZP_DE_DOSTYPE] == dt && ver >= out[i].fs_version) { out[i].fshd = fs; out[i].fs_version = ver; }
+        fs = get32be(s + 16);
+    }
+    if (!n && !what[0]) add_what(what, whatlen, "an Amiga partition table with nothing to mount");
+    return n;
+}
+
+uint32_t zzp_rdb_loadfs(struct zzp_msd *m, uint32_t fshd, uint8_t *out, uint32_t max, uint32_t fse[12])
+{
+    static uint8_t s[4096];
+    uint32_t len = 0, b, n, i;
+    int guard;
+    if (m->blksize > sizeof(s) || !rdb_read(m, fshd, s, ID_FSHD)) return 0;
+    for (i = 0; i < 12; i++) fse[i] = get32be(s + 32 + 4 * i);
+    b = get32be(s + 72);                         /* fhb_SegListBlocks */
+    for (guard = 0; b != NO_BLOCK; guard++) {
+        if (guard > 4096 || !rdb_read(m, b, s, ID_LSEG)) return 0;
+        n = (get32be(s + 4) - 5) * 4;            /* lsb_LoadData: the longs after the header */
+        if (len + n > max) return 0;
+        memcpy(out + len, s + 20, n);
+        len += n;
+        b = get32be(s + 16);
+    }
+    return len;
+}
+
+static const char *dostype_str(uint32_t t, char *buf)
+{
+    int i, k = 0;
+    for (i = 0; i < 4; i++) {
+        uint8_t c = (uint8_t)(t >> (24 - 8 * i));
+        if (c >= 32 && c < 127) buf[k++] = (char)c;
+        else { buf[k++] = '\\'; if (c >= 10) buf[k++] = (char)('0' + c / 10 % 10); buf[k++] = (char)('0' + c % 10); }
+    }
+    buf[k] = 0;
+    return buf;
+}
+
+const char *zzp_part_kind(const struct zzp_part *p, char *buf)
+{
+    uint32_t t;
+    char d[16];
+    const char *fs;
+    if (p->type != ZZP_PART_AMIGA) return zzp_fat_name(p->type);
+    t = p->env[ZZP_DE_DOSTYPE];
+    if (is_dos_family(t)) fs = (t & 1) ? "Amiga FFS" : "Amiga OFS";
+    else if ((t & 0xffffff00UL) == 0x50465300UL) fs = "PFS";       /* "PFS\x" */
+    else if ((t & 0xffffff00UL) == 0x53465300UL) fs = "SFS";       /* "SFS\x" */
+    else fs = "Amiga";
+    strcpy(buf, fs);
+    strcat(buf, " (");
+    strcat(buf, dostype_str(t, d));
+    strcat(buf, ")");
+    return buf;
+}
+
 int zzp_msd_parts(struct zzp_msd *m, struct zzp_part *out, char *what, int whatlen)
 {
     static uint8_t s[4096], ent[4096], v[4096];
@@ -366,7 +498,11 @@ int zzp_msd_parts(struct zzp_msd *m, struct zzp_part *out, char *what, int whatl
 
     what[0] = 0;
     if (m->blksize > sizeof(s) || m->blksize < 512) { add_what(what, whatlen, "sectors of an unusual size"); return 0; }
+    n = rdb_parts(m, out, what, whatlen);
+    if (n >= 0) return n;
+    n = 0;
     if (zzp_msd_read(m, 0, 1, s) != MSD_OK) { add_what(what, whatlen, "a first block that could not be read"); return 0; }
+    if (is_dos_family(get32be(s))) { add_what(what, whatlen, "an Amiga disk without a partition table (RDB)"); return 0; }
     if (s[510] != 0x55 || s[511] != 0xaa) { add_what(what, whatlen, "no partition table (blank, or not a PC format)"); return 0; }
     k = volume_kind(s);
     if (k && strcmp(k, "FAT")) { add_what(what, whatlen, k); return 0; }   /* NTFS or exFAT, no table */
