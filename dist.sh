@@ -16,15 +16,24 @@ for f in out/ZZPlug out/ZZPlugPrefs out/ZZWiFi out/JoyTest out/KeyTest; do
     fi
 done
 
+# Realtek's WiFi firmware: kept in firmware/ (not in git), shipped unchanged
+# with its licence, as the licence allows
+for f in firmware/rtl8712u.bin firmware/LICENCE.rtlwifi-firmware.txt; do
+    [ -f "$f" ] || { echo "dist.sh: missing $f (see firmware/README.txt)" >&2; exit 1; }
+done
+echo "6e84ec69c300b0182c9bc8fa41e88281eeb04013c4a34c341748052c3c6a9d3d  firmware/rtl8712u.bin" | sha256sum -c --quiet - ||
+    { echo "dist.sh: firmware/rtl8712u.bin is not the expected file" >&2; exit 1; }
+
 # only the staged drawer: notes and built .lha/.adf in dist/ stay
 rm -rf dist/ZZPlug dist/ZZPlug.info
-mkdir -p $D/C $D/Prefs $D/Tools
+mkdir -p $D/C $D/Prefs $D/Tools $D/Devs/ZZPlug
 cp out/ZZPlug           $D/C/
 cp out/ZZPlugPrefs out/ZZWiFi $D/Prefs/
 cp out/JoyTest out/KeyTest $D/Tools/
 sed "s/@VER@/$VER/" dist-src/Install_ZZPlug > $D/Install_ZZPlug
 sed "s/@VER@/$VER/" dist-src/README > $D/README
 cp LICENSE              $D/
+cp firmware/rtl8712u.bin firmware/LICENCE.rtlwifi-firmware.txt $D/Devs/ZZPlug/
 
 # icons: the committed .info files, copied as they are
 I=icons

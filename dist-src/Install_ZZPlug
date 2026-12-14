@@ -1,6 +1,7 @@
 ; -------------------------------------------------------------------------
 ; ZZPlug - Installer script
-; Installs ZZPlug (C:), ZZPlugPrefs and ZZWiFi (SYS:Prefs) and the test tools, and
+; Installs ZZPlug (C:), ZZPlugPrefs and ZZWiFi (SYS:Prefs), the WiFi firmware
+; (DEVS:ZZPlug) and the test tools, and
 ; starts ZZPlug at boot from S:User-Startup. Run it again to update or to
 ; remove ZZPlug.
 ; -------------------------------------------------------------------------
@@ -40,7 +41,7 @@
                               "stop working. "
                               "Its settings go too: the game pads' buttons, the FAT "
                               "filesystem choice and the saved WiFi networks.")
-                      (help "ZZPlug, ZZPlugPrefs, ZZWiFi and the ZZPlug drawer are deleted, the "
+                      (help "ZZPlug, ZZPlugPrefs, ZZWiFi, the WiFi firmware (DEVS:ZZPlug) and the ZZPlug drawer are deleted, the "
                             "line that starts ZZPlug is taken out of S:User-Startup and "
                             "ZZPlug's settings are deleted.")
                       (choices "Remove" "Cancel") (default 0)))
@@ -57,6 +58,7 @@
     (if (exists "SYS:Prefs/ZZPlugPrefs.info" (noreq)) (delete "SYS:Prefs/ZZPlugPrefs.info"))
     (if (exists "SYS:Prefs/ZZWiFi" (noreq)) (delete "SYS:Prefs/ZZWiFi"))
     (if (exists "SYS:Prefs/ZZWiFi.info" (noreq)) (delete "SYS:Prefs/ZZWiFi.info"))
+    (if (exists "DEVS:ZZPlug" (noreq)) (run "Delete >NIL: DEVS:ZZPlug ALL QUIET"))
     (if (<> toolsdir "")
       (
         (if (exists toolsdir (noreq)) (run (cat "Delete >NIL: \"" toolsdir "\" ALL QUIET")))
@@ -116,6 +118,12 @@
            (help @copyfiles-help)
            (source "Prefs/ZZWiFi") (dest "SYS:Prefs") (nogauge) (infos))
 (run "Protect >NIL: SYS:Prefs/ZZWiFi +rwed")
+(if (not (exists "DEVS:ZZPlug" (noreq))) (makedir "DEVS:ZZPlug"))
+(copyfiles (prompt "Copying the WiFi firmware to DEVS:ZZPlug")
+           (help "Realtek's firmware for the D-Link DWA-131 rev A1 and other RTL8188SU-RTL8192SU "
+                 "WiFi sticks, with Realtek's licence. ZZPlug loads it when such a stick is "
+                 "plugged in.\n\n" @copyfiles-help)
+           (source "Devs/ZZPlug") (dest "DEVS:ZZPlug") (all) (nogauge))
 (complete 50)
 ; the drawer gets this Workbench's own drawer icon (ENV:Sys/def_drawer.info)
 (if (not (exists toolsdir (noreq))) (makedir toolsdir (infos)))
