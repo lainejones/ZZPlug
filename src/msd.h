@@ -39,12 +39,16 @@ struct zzp_msd {
 #define MSD_NOMEDIA   0x201
 #define MSD_PROTOCOL  0x202     /* a bad status wrapper or phase error */
 #define MSD_RANGE     0x203
+#define MSD_CHANGED   0x204     /* zzp_msd_check: a unit attention, the medium may be another one */
 
 int  zzp_msd_find(const struct zzp_dev *d);                      /* bulk-only SCSI interface index, -1 none */
 int  zzp_msd_init(struct zzp_msd *m, struct zzp_bus *b, int dev);    /* MSD_OK when ready with a capacity */
 int  zzp_msd_read(struct zzp_msd *m, uint32_t lba, uint32_t count, void *buf);
 int  zzp_msd_write(struct zzp_msd *m, uint32_t lba, uint32_t count, const void *buf);
 int  zzp_msd_sync(struct zzp_msd *m);                            /* SYNCHRONIZE CACHE, tolerated if unsupported */
+/* one TEST UNIT READY on the unit in use, for a card pulled or swapped:
+ * MSD_OK, MSD_NOMEDIA, MSD_CHANGED, or a transfer error (then nothing is known) */
+int  zzp_msd_check(struct zzp_msd *m);
 int  zzp_msd_scsi(struct zzp_msd *m, const uint8_t *cdb, int cdblen, void *data, uint32_t len, int in, uint32_t *actual);
 
 /* partitions */

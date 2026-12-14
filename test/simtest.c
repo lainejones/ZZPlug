@@ -286,6 +286,17 @@ int main(void)
         S.dev[f].card_lun = -1;
         r = zzp_msd_init(&ms, &B, fi);
         CHECK(r == MSD_NOMEDIA && ms.lun_res[3] == MSD_NOMEDIA, "no card in any slot: no medium, every slot asked");
+
+        /* the card check ZZPlug runs every 1.5 s on a reader that stays plugged */
+        S.dev[f].card_lun = 2;
+        r = zzp_msd_init(&ms, &B, fi);
+        CHECK(r == MSD_OK && zzp_msd_check(&ms) == MSD_OK, "card check: the card still in its slot");
+        S.dev[f].card_lun = -1;
+        CHECK(zzp_msd_check(&ms) == MSD_NOMEDIA, "card check: the card pulled out");
+        S.dev[f].card_lun = 2;
+        S.dev[f].attention = 1;
+        CHECK(zzp_msd_check(&ms) == MSD_CHANGED, "card check: a card put back (unit attention) counts as changed");
+        CHECK(zzp_msd_check(&ms) == MSD_OK, "card check: and then it is ready");
         S.dev[f].luns = 0;
         S.dev[f].card_lun = 0;
 

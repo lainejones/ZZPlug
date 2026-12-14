@@ -254,6 +254,16 @@ int zzp_msd_init(struct zzp_msd *m, struct zzp_bus *b, int dev)
     return MSD_OK;
 }
 
+int zzp_msd_check(struct zzp_msd *m)
+{
+    uint8_t cdb[6] = { 0x00, 0, 0, 0, 0, 0 };
+    int r = checked(m, zzp_msd_scsi(m, cdb, 6, NULL, 0, 0, NULL));
+    if (r != MSD_FAILED) return r;
+    if (m->sense_key == 2 && m->asc == 0x3a) return MSD_NOMEDIA;          /* medium not present */
+    if (m->sense_key == 6 && (m->asc == 0x28 || m->asc == 0x29)) return MSD_CHANGED;   /* medium changed, or a reset */
+    return r;
+}
+
 static int rw(struct zzp_msd *m, uint32_t lba, uint32_t count, void *buf, int write)
 {
     uint8_t *p = (uint8_t *)buf;

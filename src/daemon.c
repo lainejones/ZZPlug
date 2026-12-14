@@ -297,6 +297,7 @@ static void mount_amiga(int unit, int j)
         strcpy(s->name[j], name);
         s->mstart[j] = p->start; s->mcount[j] = p->count;
         return;
+        sprintf(mountmsg, "%s: back (%s)", name, zzp_part_kind(p, kind));
     }
 
     fse = fs_resident(dt);
@@ -346,9 +347,24 @@ static void mount_amiga(int unit, int j)
 }
 
 /* after a scan: match the storage devices on the bus to units, start them, mount what is new */
+/* a unit whose medium is ready: its partitions, the device unit, the mounts */
+static void stick_mount(int k)
+{
+    struct stick *s = &ST[k];
+    int j;
+    if (!s->nparts && !s->what[0])
+        s->nparts = zzp_msd_parts(&s->msd, s->parts, s->what, sizeof(s->what));
+    zzd_set_media(k, &s->msd);
+    for (j = 0; j < s->nparts; j++)
+        if (s->parts[j].type == ZZP_PART_AMIGA) mount_amiga(k, j); else mount_part(k, j);
+    if (!s->nparts)
+        sprintf(mountmsg, "the stick on unit %d has nothing ZZPlug can mount%s%s%s", k,
+                s->what[0] ? " (it has " : "", s->what, s->what[0] ? "; reformat it as FAT32 to use it here)" : "");
+}
+
 static void sticks_after_scan(void)
 {
-    int i, k, j;
+    int i, k;
     for (k = 0; k < ZZD_UNITS; k++) ST[k].dev = -1;
     for (i = 0; i < B.ndev; i++) {
         struct zzp_dev *u = &B.dev[i];
@@ -377,12 +393,33 @@ static void sticks_after_scan(void)
         struct stick *s = &ST[k];
         if (!s->used) continue;
         if (s->dev < 0 || s->status != MSD_OK) { zzd_set_media(k, NULL); continue; }
-        zzd_set_media(k, &s->msd);
-        for (j = 0; j < s->nparts; j++)
-            if (s->parts[j].type == ZZP_PART_AMIGA) mount_amiga(k, j); else mount_part(k, j);
-        if (!s->nparts)
-            sprintf(mountmsg, "the stick on unit %d has nothing ZZPlug can mount%s%s%s", k,
-                    s->what[0] ? " (it has " : "", s->what, s->what[0] ? "; reformat it as FAT32 to use it here)" : "");
+        stick_mount(k);
+    }
+}
+
+/* every 1.5 s: a card pulled from a reader (or a removable medium) that stays
+ * plugged in, or put in, or swapped. USB says nothing of it; TEST UNIT READY
+ * does. Gone: the unit has no medium, so the filesystem sees a disk change
+ * (as with a floppy) and a different card is never taken for the old one. */
+static void cards_check(void)
+{
+    int k, r;
+    for (k = 0; k < ZZD_UNITS; k++) {
+        struct stick *s = &ST[k];
+        if (!s->used || s->dev < 0) continue;
+        if (s->status == MSD_OK) {
+            if (!s->msd.removable && !s->msd.max_lun) continue;
+            r = zzp_msd_check(&s->msd);
+            if (r != MSD_NOMEDIA && r != MSD_CHANGED) continue;
+            zzd_set_media(k, NULL);
+            s->status = MSD_NOMEDIA;
+            s->nparts = 0; s->what[0] = 0;
+            sprintf(mountmsg, "unit %d: the card was %s", k, r == MSD_NOMEDIA ? "taken out" : "changed");
+            if (r == MSD_NOMEDIA) continue;     /* changed: read the new one now */
+        } else if (s->status != MSD_NOMEDIA)
+            continue;                           /* not answering properly: left to a replug */
+        s->status = zzp_msd_init(&s->msd, &B, s->dev);
+        if (s->status == MSD_OK) stick_mount(k);
     }
 }
 
@@ -1171,7 +1208,7 @@ int zzp_daemon(struct zzp_mailbox *mb, struct zzp_a314link *al, struct zzp_a314 
     struct MsgPort *pub, *tport = NULL;
     struct timerequest *treq = NULL;
     struct zzp_event ev[ZZP_MAXEVENTS];
-    int speed, root_on[ZZP_MAXROOT], r, k, since_root = 0, i, timer_open = 0, usbsig, env_ticks = 0, a3_ticks = 0;
+    int speed, root_on[ZZP_MAXROOT], r, k, since_root = 0, i, timer_open = 0, usbsig, env_ticks = 0, a3_ticks = 0, card_ticks = 0;
     ULONG sig, usbmask, tmask, pubmask, a3mask = 0;
     struct zzp_msg *zm;
     int quit = 0;
@@ -1265,6 +1302,7 @@ int zzp_daemon(struct zzp_mailbox *mb, struct zzp_a314link *al, struct zzp_a314 
                     struct zzp_transport *t = B.root[k].t;
                     speed = 0;
                     r = t->root_check(t->ctx, &speed);
+                if (device_ok && ++card_ticks >= 3) { card_ticks = 0; cards_check(); }   /* cards in readers, every 1.5 s */
                     if (r == XS_STALE) { if (t->requery) t->requery(t->ctx); rescan_wanted = 1; }
                     else if ((r == XS_OK) != root_on[k]) { root_on[k] = r == XS_OK; rescan_wanted = 1; }
                 }
