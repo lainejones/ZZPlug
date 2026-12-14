@@ -45,7 +45,8 @@ light comes on.*
 | Mice | The pointer and buttons through input.device; the wheel (and a tilt wheel) as NewMouse wheel events, side buttons as NewMouse's 4th and 5th button. ZZPlug reads each mouse's own report layout; a mouse that only sends simple boot reports still gets its wheel and side buttons when it puts them there. |
 | Keyboards (boot protocol) | Keys, qualifiers and repeat, through input.device. Caps Lock and its light work like the Amiga's; the Num Lock light stays on (the Amiga's keypad always gives numbers). On a keyboard without a right Windows key, the Menu key is the right Amiga key. |
 | Game pads and joysticks (HID) | Joystick port 2 for programs that use lowlevel.library (`ReadJoyPort`), as a CD32 pad: directions plus red, blue, green, yellow, reverse, forward and play. |
-| USB sticks (mass storage) | Mounted as `USB0:`, `USB1:`, ... through `zzusbdisk.device`. FAT12/16/32 sticks with an MBR or GPT partition table, or none; CrossDOS (comes with AmigaOS) or fat95. The same stick keeps its unit when it comes back. A card reader mounts the card in its first slot that has one. A stick formatted NTFS or exFAT is listed with what it has, so you know to reformat it as FAT32. Amiga disks (a CF card or stick with an RDB, as HDToolBox makes) mount each partition under its own name (`CF0:`; `CF0_1:` if the name is taken), with the filesystem already in the system (FFS, PFS3, SFS) or else the one stored in the RDB. |
+| USB sticks (mass storage) | Mounted as `USB0:`, `USB1:`, ... through `zzusbdisk.device`. FAT12/16/32 sticks with an MBR or GPT partition table, or none; CrossDOS (comes with AmigaOS) or fat95. The same stick keeps its unit when it comes back. Each slot of a card reader is its own unit, and a card pulled out, put in or swapped is noticed. A stick formatted NTFS or exFAT is listed with what it has, so you know to reformat it as FAT32. Amiga disks (a CF card or stick with an RDB, as HDToolBox makes) mount each partition under its own name (`CF0:`; `CF0_1:` if the name is taken), with the filesystem already in the system (FFS, PFS3, SFS) or else the one stored in the RDB. |
+| WiFi adapters (new in 0.9.6) | A D-Link DWA-131 rev A1 (Realtek RTL8188SU/RTL8192SU, 07D1:3303) as `zzwifi.device`, an Ethernet-style SANA-II device for PrismNet, Roadshow and other stacks. **ZZWiFi** (in `SYS:Prefs`) lists the networks and saves the ones to join; ZZPlug joins by itself and again when the connection drops. WPA2-PSK (AES) and open networks; not WPA3-only, Enterprise or WEP. Needs Realtek's firmware, which comes in the package (see Licence). |
 
 Anything else is listed by `ZZPlug LIST` and in ZZPlugPrefs as found, with no
 driver for it yet.
@@ -71,7 +72,7 @@ those three, the library and the driver come to 343 KB on disk. Each figure incl
 128 KB default stack, which each of Poseidon's tasks also gets. Poseidon does
 far more: audio, printers, network adapters, serial adapters, cameras, and
 many more USB cards. ZZPlug is smaller because it only drives the ZZ9000 and
-the A314, and only mice, keyboards, game pads, sticks and hubs.
+the A314, and only mice, keyboards, game pads, sticks, hubs and one kind of WiFi adapter.
 
 ## Needs
 
@@ -106,8 +107,8 @@ the A314, and only mice, keyboards, game pads, sticks and hubs.
 
 Download `ZZPlug-<version>.lha` (or the `.adf` install floppy) from the
 [releases](https://github.com/lainejones/ZZPlug/releases), unpack it and
-double-click **Install_ZZPlug**. It copies ZZPlug to `C:` and ZZPlugPrefs to
-`SYS:Prefs`, puts the README and the test tools in a ZZPlug drawer, starts
+double-click **Install_ZZPlug**. It copies ZZPlug to `C:`, ZZPlugPrefs and ZZWiFi to
+`SYS:Prefs` and the WiFi firmware to `DEVS:ZZPlug`, puts the README and the test tools in a ZZPlug drawer, starts
 ZZPlug at boot from `S:User-Startup` and starts it now. Run it again to
 update or to remove ZZPlug.
 
@@ -134,6 +135,8 @@ ZZPlug STOP              stop it (refused while a USB disk is mounted)
 ZZPlug DIAG [ALL]        the ZZ9000 firmware's USB diagnostic page, read only
 ZZPlug DUMP [SECS=n]     record a device ZZPlug does not know yet (see below)
 ZZPlug RESET             one root-port reset and its diagnostic record (ZZPlug stopped)
+ZZPlug WIFI [SCAN|JOIN]  the WiFi: how it is doing, the networks around, join now
+ZZPlug WAIT=n            wait up to n seconds for ZZPlug and its devices (S:User-Startup)
 ```
 
 **ZZPlugPrefs** shows what is plugged in and what ZZPlug does with each
@@ -220,7 +223,8 @@ ZZPlug DUMP [SECS=n] [TO=file]     record for n seconds (default 30) into file
 ## Building
 
 The Amiga programs are built with amiga-gcc (bebbo) in WSL; `build.ps1`
-builds `out/ZZPlug`, `out/ZZPlugPrefs`, `out/JoyTest` and `out/KeyTest`.
+builds `out/ZZPlug`, `out/ZZPlugPrefs`, `out/ZZWiFi`, `out/JoyTest` and `out/KeyTest`.
+`dist.sh` also needs Realtek's `rtl8712u.bin` and its licence in `firmware/` (not in git; see `firmware/README.txt`).
 `dist.sh` stages the release drawer in `dist/` (the committed icons in
 `icons/`, the installer and package README from `dist-src/`);
 `tools/mkadf.sh` makes the install floppy from it. The `.lha` is made on an
@@ -232,6 +236,10 @@ mass-storage code and the game pad mapping against a simulated bus, on the PC.
 ## Licence
 
 GPL-3.0-or-later. See [LICENSE](LICENSE).
+
+The release package also holds Realtek's WiFi firmware `rtl8712u.bin`, from the
+linux-firmware collection, unchanged and under Realtek's own licence
+(`LICENCE.rtlwifi-firmware.txt` next to it). It is not part of ZZPlug and not under the GPL.
 
 ## Credits
 

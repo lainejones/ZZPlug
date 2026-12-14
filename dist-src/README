@@ -12,7 +12,8 @@ USB port, or plug into the A314's Raspberry Pi, and your devices work:
                CD32 pad; ZZPlugPrefs sets each pad's buttons
   USB sticks   FAT sticks (MBR, GPT or none) mount as USB0:, USB1:, ...
                (CrossDOS or fat95); NTFS and exFAT sticks are named, not mounted
-               a card reader mounts the card in its first slot that has one
+               each slot of a card reader is its own unit; a card pulled out,
+               put in or swapped is noticed
                Amiga disks (RDB, from HDToolBox) mount each partition under
                its own name (CF0:), with FFS, PFS3 or SFS as installed, or
                the filesystem stored on the disk
