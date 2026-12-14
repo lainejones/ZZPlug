@@ -424,6 +424,10 @@ static int rdb_parts(struct zzp_msd *m, struct zzp_part *out, char *what, int wh
         for (i = 0; i <= (int)ts; i++) p->env[i] = get32be(s + 128 + 4 * i);
         p->env[0] = ts;
         if (ts < ZZP_DE_DOSTYPE) p->env[ZZP_DE_DOSTYPE] = 0x444f5300UL;   /* "DOS\0", the old default */
+        /* Interleave means nothing to a disk on USB, and OS 3.2's FFS finds a
+         * partition with de_Interleave 0x10000 (as some RDB tools leave it)
+         * "Unreadable" - the same partition reads with 0 */
+        p->env[ZZP_DE_INTERLEAVE] = 0;
         secbytes = p->env[ZZP_DE_SIZEBLOCK] * 4;
         cyl = p->env[ZZP_DE_SURFACES] * p->env[ZZP_DE_BLKSPERTRACK];
         lo = p->env[ZZP_DE_LOWCYL]; hi = p->env[ZZP_DE_HIGHCYL];

@@ -68,6 +68,7 @@ struct zzp_part {
 #define ZZP_DE_SURFACES 3
 #define ZZP_DE_BLKSPERTRACK 5
 #define ZZP_DE_RESERVED 6
+#define ZZP_DE_INTERLEAVE 8
 #define ZZP_DE_LOWCYL 9
 #define ZZP_DE_HIGHCYL 10
 #define ZZP_DE_DOSTYPE 16

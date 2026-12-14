@@ -342,6 +342,7 @@ int main(void)
                 d = blank_disk(&S.dev[f], 4096);
                 rdb_disk(d + 512, 2, 5);
                 rdb_part(d + 2 * 512, "CF0", 0, 4, 8, 2, 63, 0x444f5303, 3);     /* 32 blocks a cylinder: 64..2047 */
+                be32p(d + 2 * 512 + 128 + 8 * 4, 0x10000); hb(d + 2 * 512, "PART", 64, 3);   /* Interleave 0x10000, as on Laine's second CF card */
                 rdb_part(d + 3 * 512, "HIDE", 2, 4, 8, 64, 100, 0x444f5301, 4);  /* PBFF_NOMOUNT */
                 rdb_part(d + 4 * 512, "Work", 0, 4, 8, 64, 127, 0x50465303, 0xffffffff);   /* PFS\3, no filesystem stored */
                 be32p(d + 5 * 512 + 32, 0x444f5303); be32p(d + 5 * 512 + 36, 0x002f0004);
@@ -352,7 +353,7 @@ int main(void)
                 zzp_msd_init(&ms, &B, fi);
                 k = zzp_msd_parts(&ms, parts, what, sizeof(what));
                 CHECK(k == 2 && parts[0].type == ZZP_PART_AMIGA && !strcmp(parts[0].pname, "CF0") && parts[0].start == 64
-                      && parts[0].count == 62 * 32 && parts[0].env[ZZP_DE_DOSTYPE] == 0x444f5303 && parts[0].env[0] == 16
+                      && parts[0].count == 62 * 32 && parts[0].env[ZZP_DE_DOSTYPE] == 0x444f5303 && parts[0].env[0] == 16 && parts[0].env[ZZP_DE_INTERLEAVE] == 0
                       && !strcmp(parts[1].pname, "Work") && parts[1].start == 64 * 32 && parts[1].count == 64 * 32,
                       "RDB: CF0 and Work are found with their geometry, HIDE (no-mount) is left out");
                 CHECK(parts[0].fshd == 5 && parts[0].fs_version == 0x002f0004 && parts[1].fshd == 0xffffffff,
