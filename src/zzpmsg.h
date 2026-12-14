@@ -29,6 +29,13 @@
                              *         that changed; out[0] = lines, out[1] = lines lost (full);
                              *         rc = 1 when the recording ended (devices plugged or unplugged);
                              * arg 2 = stop recording */
+#define ZZP_MSG_WIFI   7    /* WiFi: arg 0 = start a scan (rc -1 and the reason in buf when it cannot);
+                             * arg 1 = buf <- the networks the last scan found, as text;
+                             *         rc = 1 while the scan is still running;
+                             * arg 2 = the same for programs: a first line "adapter<TAB>name<TAB>MAC<TAB>state"
+                             *         (state: ready, scanning, ...; rc -1 and no lines when there is no
+                             *         adapter), then per network "signal<TAB>channel<TAB>security bits
+                             *         (WSEC_*)<TAB>BSSID<TAB>name", strongest first */
 
 struct zzp_msg {
     struct Message m;

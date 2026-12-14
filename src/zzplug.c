@@ -12,6 +12,7 @@
  *   ZZPlug DUMP [SECS=n] [TO=file]  record a device ZZPlug does not know yet: its
  *                                descriptors and what it sends while you use it, in
  *                                one file to send with a bug report
+ *   ZZPlug WIFI [SCAN]           the WiFi networks around (SCAN: look again first)
  *
  * While ZZPlug runs it owns the port, so LIST shows what it found instead
  * of scanning again.
@@ -143,6 +144,37 @@ static int ask_daemon(UWORD cmd, LONG arg, char *buf, ULONG len, ULONG *out, str
     return m.rc;
 }
 
+/* ZZPlug WIFI [SCAN] */
+static int wifi(int scan)
+{
+    struct MsgPort *reply = CreateMsgPort();
+    char *buf = AllocMem(8192, MEMF_ANY);
+    int r = 0, i, rc = RETURN_OK;
+    if (!reply || !buf) { printf("ZZPlug WIFI: out of memory\n"); rc = RETURN_FAIL; goto done; }
+    if (!running()) { printf("ZZPlug is not running: start it first (ZZPlugPrefs, or ZZPlug START)\n"); rc = RETURN_WARN; goto done; }
+    if (scan) {
+        r = ask_daemon(ZZP_MSG_WIFI, 0, buf, 8192, NULL, reply);
+        if (r < 0) { fputs(buf, stdout); rc = RETURN_WARN; goto done; }
+        printf("Scanning...");
+        fflush(stdout);
+        for (i = 0; i < 30; i++) {              /* up to 15 s; ZZPlug itself gives up after 10 */
+            Delay(25);
+            if (SetSignal(0, SIGBREAKF_CTRL_C) & SIGBREAKF_CTRL_C) { printf(" ***Break\n"); rc = RETURN_WARN; goto done; }
+            if ((r = ask_daemon(ZZP_MSG_WIFI, 1, buf, 8192, NULL, reply)) != 1) break;
+        }
+        printf("\r           \r");
+        if (r == 1) { printf("The scan is still running; try ZZPlug WIFI in a moment.\n"); goto done; }
+    } else
+        r = ask_daemon(ZZP_MSG_WIFI, 1, buf, 8192, NULL, reply);
+    if (r == 1) printf("A scan is running; try again in a moment.\n");
+    else fputs(buf, stdout);
+    if (r < 0) rc = RETURN_WARN;
+done:
+    if (buf) FreeMem(buf, 8192);
+    if (reply) DeleteMsgPort(reply);
+    return rc;
+}
+
 static int dump(LONG secs, const char *to)
 {
     struct MsgPort *reply = CreateMsgPort();
@@ -218,13 +250,13 @@ done:
 
 int main(void)
 {
-    LONG args[11] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    LONG args[13] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
     struct RDArgs *rda;
     int n, verbose, quiet, start, stopit, have_mb, have_a3;
     const char * volatile keepver = ver;
 
     (void)keepver;
-    rda = ReadArgs((STRPTR)"LIST/S,VERBOSE/S,START/S,STOP/S,QUIET/S,DIAG/S,ALL/S,RESET/S,DUMP/S,SECS/K/N,TO/K", args, NULL);
+    rda = ReadArgs((STRPTR)"LIST/S,VERBOSE/S,START/S,STOP/S,QUIET/S,DIAG/S,ALL/S,RESET/S,DUMP/S,SECS/K/N,TO/K,WIFI/S,SCAN/S", args, NULL);
     if (!rda) { PrintFault(IoErr(), (STRPTR)"ZZPlug"); return RETURN_FAIL; }
     if (args[8]) {
         char to[256];
@@ -233,6 +265,11 @@ int main(void)
         to[sizeof(to) - 1] = 0;
         FreeArgs(rda);
         return dump(secs, to);
+    }
+    if (args[11] || args[12]) {
+        int scan = args[12] != 0;
+        FreeArgs(rda);
+        return wifi(scan);
     }
     verbose = args[1] != 0;
     start = args[2] != 0;

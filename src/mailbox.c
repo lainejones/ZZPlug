@@ -46,6 +46,7 @@
 
 #define FLAG_SPLIT     0x0001
 #define FLAG_MULTI_TT  0x0004
+#define FLAG_BULK_IN_POLL 0x0008
 #define FLAG_THINK_SHIFT 4
 
 #define HDR   48
@@ -195,6 +196,7 @@ static void fill_header(struct zzp_mailbox *m, struct zzp_xfer *x)
         w16(ap + 40, x->tt_hub);
         w16(ap + 42, x->tt_port);
     }
+    if ((x->flags & XF_POLL) && x->type == XT_BULK && x->dir_in) flags |= FLAG_BULK_IN_POLL;
     w16(ap + 44, flags);
 }
 

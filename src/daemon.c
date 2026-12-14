@@ -26,6 +26,7 @@
 #include "hidrep.h"
 #include "joy.h"
 #include "daemon.h"
+#include "wifidrv.h"
 #include "zzpmsg.h"
 #include <stdarg.h>
 #include <dos/dostags.h>
@@ -734,6 +735,7 @@ static void write_env(void)
                 A3->connected ? "connected" : A3->why, (unsigned long)A3->sent, (unsigned long)A3->replies,
                 (unsigned long)A3->late, (unsigned long)a3_pending(A3), (unsigned long)A3->lost);
     write_sticks(f);
+    zzw_write(f);
     if (rootM >= 0 && B.root[rootM].kicked) fprintf(f, "  (the port looked empty at start; a port reset found the device)\n");
     fclose(f);
 }
@@ -761,6 +763,7 @@ static void scan(void)
         }
     }
     if (device_ok) sticks_after_scan();
+    zzw_after_scan(&B);
     write_env();
 }
 
@@ -924,6 +927,7 @@ static void dev_status(int i, char *s)
         for (j = 0; j < t->nparts; j++)
             if (t->name[j][0]) sprintf(s + strlen(s), " %s:", t->name[j]);
     }
+    zzw_status(i, s);
     if (!s[0] && u->is_hub) sprintf(s, "hub, %d ports", u->hub_ports);
     if (!s[0]) { kind_of(u, kind); sprintf(s, "%s - ZZPlug has no driver for it yet", kind); }
 }
@@ -1220,6 +1224,9 @@ static int answer(struct zzp_msg *m)
         else if (m->arg == 1 && b.p) m->rc = (WORD)dump_drain(&b, m->out);
         else dump_stop();
         break;
+    case ZZP_MSG_WIFI:
+        m->rc = (WORD)zzw_msg(m->arg, b.p, b.p ? b.len : 0);
+        break;
     case ZZP_MSG_STOP:
         if (stop_refused(why)) {
             m->rc = 1;
@@ -1351,6 +1358,7 @@ int zzp_daemon(struct zzp_mailbox *mb, struct zzp_a314link *al, struct zzp_a314 
                 if (D[i].kind == DRV_KBD) inject(ev, zzp_kbd_tick(&D[i].k, TICK_MS, ev));
             since_root += TICK_MS;
             if (rec_on) rec_ms += TICK_MS;
+            zzw_tick();                         /* WiFi: what the adapter sent (only while it scans) */
             if (since_root >= ROOT_CHECK_MS) {
                 since_root = 0;
                 if (++env_ticks >= 4) { env_ticks = 0; write_env(); }   /* the counters, every 2 s */

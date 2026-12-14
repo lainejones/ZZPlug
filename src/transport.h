@@ -38,11 +38,17 @@ struct zzp_xfer {
     uint8_t  tt_hub, tt_port;   /* split transaction: the nearest high-speed hub, 0 = none */
     uint8_t  tt_multi, tt_think;
     uint16_t timeout_ms;
+    uint8_t  flags;             /* XF_* */
     uint8_t  setup[8];          /* control: the setup packet exactly as on the wire */
     uint8_t *data;
     uint32_t len;               /* requested */
     uint32_t actual;            /* transferred */
 };
+
+/* xfer flags */
+#define XF_POLL 0x01            /* bulk IN: only look whether data is waiting; when the device
+                                 * only NAKs it ends with XS_NAK (or XS_TIMEOUT) and nothing
+                                 * is lost (the ZZ9000's ZZUSB_FLAG_BULK_IN_POLL) */
 
 /* persistent interrupt endpoints (the firmware polls them on schedule) */
 #define PO_ARM  1               /* start, or re-arm after a reap */
