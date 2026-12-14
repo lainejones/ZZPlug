@@ -8,6 +8,24 @@ firmware 11EC running, with 0 failed transfers. Code: `src/wifi.c` (portable),
 Known: every bus rescan (any plug or unplug) powers the adapter up and sends
 the firmware again; how long that holds the mouse has not been measured.
 
+**DHCP over WiFi at boot, 2026-12-14: works on the A4000 (PrismNet).** User-Startup
+starts ZZPlug before the stack and waits (`ZZPlug WAIT=20`: until ZZPlug answers,
+i.e. its first scan and the adapter are done, so zzwifi.device knows its MAC).
+`ENVARC:PrismNet/interfaces/wifi0`: `DEVICE=zzwifi.device CONFIG=DHCP STALL=10000`.
+On an untouched boot: both interfaces up, `wifi0` 192.168.50.141 by DHCP 22 s
+after PrismNet started; pings answered. Found on the way:
+- PrismNet's START gives the core 10 s; with the second interface the core
+  needed about that long and START gave up (then Roadshow took over).
+  The A4000's S:PrismNet-Startup now runs the core and waits up to 30 s
+  (the original is S:PrismNet-Startup.orig). Why the core is slower with
+  zzwifi.device is not known yet.
+- Writes while not joined are dropped in the caller's task (no wait for
+  ZZPlug's task). Once joined, a write can wait for ZZPlug's other USB work
+  (card reader checks): PrismNet's 2 s stall watchdog restarted wifi0 once,
+  hence STALL=10000.
+- Asus's Roaming Assistant on the router disconnects "weak" stations and
+  moves them between mesh nodes; ZZPlug rejoins by itself.
+
 **zzwifi.device (milestone 3), 2026-12-14: works with PrismNet and Roadshow.**
 On the A4000 (a fixed address on the home network, next to the wired
 ZZ9000Net): PrismNet's `wifi0` answered pings from a PC over the WiFi both

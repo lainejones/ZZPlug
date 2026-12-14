@@ -190,6 +190,7 @@ void zzw_after_scan(struct zzp_bus *b)
         NW++;
     }
     free(fw);
+    wifidev_set_link(0);                        /* (re)starting: not joined */
     if (NW && !rxbuf) rxbuf = (uint8_t *)malloc(WIFI_RXBUF);
     if (NW) {
         nets_load();
@@ -204,6 +205,7 @@ void zzw_tick(void)
         struct zzp_wifi *w = &W[k];
         int busy;
         if (w->state != WIFI_RUNNING || !rxbuf) continue;
+        if (k == 0) wifidev_set_link(w->link == LINK_UP);
         if (w->link != last_link[k]) { last_link[k] = w->link; link_ticks[k] = 0; }
         else link_ticks[k]++;
         busy = w->scanning || w->link == LINK_SCANNING || w->link == LINK_JOINING || w->link == LINK_KEYS;

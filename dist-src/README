@@ -52,6 +52,7 @@ Using it, from a Shell:
   ZZPlug DUMP              record a device ZZPlug does not know yet, for
                            a bug report (or Record a device... in ZZPlugPrefs)
   ZZPlug WIFI SCAN         the WiFi networks around (ZZPlug WIFI: the last list)
+  ZZPlug WAIT=n            wait until ZZPlug runs with its devices (S:User-Startup)
 
 WiFi (new, not finished): the adapter needs Realtek's firmware, which is not
 part of ZZPlug (Realtek's licence allows passing it on unchanged, not mixing
@@ -67,11 +68,22 @@ ZZPlug then joins the first saved network it finds, by itself, and again
 when the connection drops (ZZPlug WIFI shows how it goes; ZZPlug WIFI JOIN
 tries at once). WPA2-PSK (with AES) and open networks; not WPA3-only,
 Enterprise or WEP. The network is zzwifi.device, unit 0, an Ethernet-style
-SANA-II device. ZZPlug starts after the network stack in S:User-Startup, so
-add the WiFi interface once ZZPlug runs, for example
+SANA-II device. To have it at boot with DHCP (PrismNet):
+  - start ZZPlug before the network stack in S:User-Startup and wait for it:
+      Run >NIL: C:ZZPlug START QUIET
+      C:ZZPlug WAIT=20 >NIL:
+    (WAIT returns once ZZPlug has started the adapter; the installer puts
+    ZZPlug's lines at the end of S:User-Startup, so move them up by hand)
+  - ENVARC:PrismNet/interfaces/wifi0 with
+      DEVICE=zzwifi.device UNIT=0
+      CONFIG=DHCP
+      STALL=10000
+  - give PrismNet more than START's 10 seconds to come up: with a second
+    interface it can need about that long at boot.
+The address comes a few seconds after ZZPlug joins. Until then frames to the
+WiFi are dropped, as on an unplugged cable. With Roadshow, or by hand:
   PrismNet:  NetCtl IFUP wifi0 DEVICE=zzwifi.device ADDRESS=a.b.c.d NETMASK=...
   Roadshow:  AddNetInterface <a file with device=zzwifi.device and the address>
-Tested with fixed addresses (DHCP over the WiFi not yet).
 
 A314 (new in 0.9): ZZPlug also uses the USB devices plugged into the
 Raspberry Pi of an A314 (or a TF4060), through the Pi's usbhw service

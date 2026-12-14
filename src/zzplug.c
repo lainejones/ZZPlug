@@ -14,6 +14,9 @@
  *                                one file to send with a bug report
  *   ZZPlug WIFI [SCAN|JOIN]      the WiFi networks around (SCAN: look again first;
  *                                JOIN: join the saved networks again)
+ *   ZZPlug WAIT=n                wait up to n seconds until a starting ZZPlug runs, then
+ *                                until its first scan is done (the WiFi adapter started):
+ *                                for S:User-Startup, before a stack that uses zzwifi.device
  *
  * While ZZPlug runs it owns the port, so LIST shows what it found instead
  * of scanning again.
@@ -257,13 +260,13 @@ done:
 
 int main(void)
 {
-    LONG args[15] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    LONG args[16] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
     struct RDArgs *rda;
     int n, verbose, quiet, start, stopit, have_mb, have_a3;
     const char * volatile keepver = ver;
 
     (void)keepver;
-    rda = ReadArgs((STRPTR)"LIST/S,VERBOSE/S,START/S,STOP/S,QUIET/S,DIAG/S,ALL/S,RESET/S,DUMP/S,SECS/K/N,TO/K,WIFI/S,SCAN/S,JOIN/S,ARP/K", args, NULL);
+    rda = ReadArgs((STRPTR)"LIST/S,VERBOSE/S,START/S,STOP/S,QUIET/S,DIAG/S,ALL/S,RESET/S,DUMP/S,SECS/K/N,TO/K,WIFI/S,SCAN/S,JOIN/S,ARP/K,WAIT/K/N", args, NULL);
     if (!rda) { PrintFault(IoErr(), (STRPTR)"ZZPlug"); return RETURN_FAIL; }
     if (args[8]) {
         char to[256];
@@ -272,6 +275,28 @@ int main(void)
         to[sizeof(to) - 1] = 0;
         FreeArgs(rda);
         return dump(secs, to);
+    }
+    if (args[15]) {                             /* WAIT=n: until ZZPlug runs with its devices */
+        LONG n = *(LONG *)args[15] * 10, i;
+        FreeArgs(rda);
+        for (i = 0; i <= n; i++) {
+            int up;
+            Forbid();
+            up = FindPort((STRPTR)ZZP_PORTNAME) && FindName(&SysBase->DeviceList, (STRPTR)"zzwifi.device");
+            Permit();
+            if (up) {
+                /* ZZPlug answers messages only after its first scan, which also
+                 * starts the WiFi adapter: then zzwifi.device knows its address */
+                struct MsgPort *rp = CreateMsgPort();
+                char b[200];
+                if (rp) { ask_daemon(ZZP_MSG_WIFI, 2, b, sizeof(b), NULL, rp); DeleteMsgPort(rp); }
+                return RETURN_OK;
+            }
+            if (SetSignal(0, SIGBREAKF_CTRL_C) & SIGBREAKF_CTRL_C) break;
+            Delay(5);
+        }
+        printf("ZZPlug WAIT: ZZPlug is not running (or has no zzwifi.device)\n");
+        return RETURN_WARN;
     }
     if (args[14]) {                             /* WIFI ARP=a.b.c.d: a test of sending over the WiFi */
         unsigned a, b2, c, d;

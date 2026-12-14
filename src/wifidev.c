@@ -44,6 +44,7 @@ static struct Device *dev;
 static struct MsgPort *port;
 static struct MinList openers, orphanq, eventq;
 static int online, configured, exclusive, promisc;
+static volatile int linkup;             /* the WiFi is joined (set by ZZPlug's task) */
 static uint8_t mcast[MAXMC][6];
 static int mcref[MAXMC];
 static struct Sana2DeviceStats stats;
@@ -232,6 +233,12 @@ static void d_beginio(struct IOSana2Req *io __asm("a1"), struct Device *d __asm(
     case CMD_WRITE: case S2_BROADCAST: case S2_MULTICAST:
         if (!online) { fail_req(io, S2ERR_OUTOFSERVICE, S2WERR_UNIT_OFFLINE); break; }
         if (io->ios2_Req.io_Command == S2_MULTICAST && !(io->ios2_DstAddr[0] & 1)) { fail_req(io, S2ERR_BAD_ADDRESS, S2WERR_BAD_MULTICAST); break; }
+        if (!linkup) {                          /* not joined: dropped here and now, as on an unplugged
+                                                 * cable; a stack starting at boot waits for nothing */
+            tx_dropped++;
+            stats.Overruns++;
+            break;
+        }
         io->ios2_Req.io_Flags &= ~IOF_QUICK;
         PutMsg(port, &io->ios2_Req.io_Message);
         return;
@@ -531,6 +538,11 @@ void wifidev_rx(const uint8_t *eth, uint32_t len)
 void wifidev_note_out(const uint8_t *dst, uint16_t type, const uint8_t *pl, uint32_t len)
 {
     note(1, dst, NULL, type, pl, len);
+}
+
+void wifidev_set_link(int up)
+{
+    linkup = up;
 }
 
 int wifidev_log(int i, char *line)
