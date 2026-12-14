@@ -135,12 +135,15 @@ struct zzp_wifi {
     uint8_t target[WIFI_RAWMAX];    /* the survey record of the network to join (strongest) */
     uint32_t target_len;
     int target_signal;
+    uint8_t target_channel;
     uint8_t bssid[6], channel;
     uint8_t qos;                /* the AP does 802.11n: WMM and HT asked for, QoS data frames */
     int join_res;
     uint8_t join_raw[48];       /* the start of the last join answer (for LIST VERBOSE) */
     uint32_t join_raw_len;
     uint8_t join_due;           /* the scan found the network: join on the next zzp_wifi_join_due() */
+    uint8_t avoid[4][7];        /* access point + channel that gave no beacon: tried last */
+    int navoid;
     /* the last events other than survey results, and the firmware's own messages */
     uint8_t evlog[16];          /* codes, oldest first */
     int nevlog;
@@ -148,6 +151,18 @@ struct zzp_wifi {
     int nfwmsg;
     struct zzp_wpa wpa;
     uint32_t tx_frames, eapol_in, eapol_out, joins;
+    /* data frames */
+    uint8_t keys_in;            /* the pairwise key is in the chip: frames go out encrypted */
+    uint64_t tx_pn;             /* the CCMP packet number of the next frame */
+    void (*deliver)(void *ctx, const uint8_t *eth, uint32_t len);   /* a received frame, as Ethernet */
+    void *deliver_ctx;
+    uint8_t rxeth[14 + 2304];   /* the frame being delivered */
+    uint8_t crypt[2304 + 16];   /* software CCMP, both ways */
+    uint32_t rx_swdec, rx_badmic;
+    uint32_t rx_data, rx_dropped, tx_data;
+    uint32_t rx_unicast, rx_group;  /* data frames to us / to everyone */
+    uint8_t drop_head[24];      /* the last dropped frame: its frame control and the bytes after its header */
+    uint32_t drop_len, drop_why;
 };
 
 int  zzp_wifi_find(const struct zzp_dev *d);    /* a known RTL8712-family adapter: its interface index, -1 none */
@@ -174,8 +189,8 @@ int  zzp_wifi_connect(struct zzp_wifi *w, const char *ssid, const uint8_t *pmk, 
 int  zzp_wifi_disconnect(struct zzp_wifi *w);
 /* after a scan for a join: send the join now (call it a little after the scan ends) */
 void zzp_wifi_join_due(struct zzp_wifi *w);
-/* send one Ethernet-style frame (the chip adds the 802.11 parts): dst, type,
- * payload. Used for EAPOL; data frames follow with zzwifi.device. */
+/* send one frame: dst, Ethernet type, payload (an IP packet, ARP, EAPOL ...).
+ * Made an 802.11 data frame to the AP, encrypted once the keys are in. */
 int  zzp_wifi_send(struct zzp_wifi *w, const uint8_t dst[6], uint16_t ethertype, const uint8_t *data, uint32_t len);
 const char *zzp_wifi_link_name(int link);
 /* "WPA2-PSK", "WPA2/WPA3", "open", ... */

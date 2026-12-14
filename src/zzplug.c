@@ -257,13 +257,13 @@ done:
 
 int main(void)
 {
-    LONG args[14] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    LONG args[15] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
     struct RDArgs *rda;
     int n, verbose, quiet, start, stopit, have_mb, have_a3;
     const char * volatile keepver = ver;
 
     (void)keepver;
-    rda = ReadArgs((STRPTR)"LIST/S,VERBOSE/S,START/S,STOP/S,QUIET/S,DIAG/S,ALL/S,RESET/S,DUMP/S,SECS/K/N,TO/K,WIFI/S,SCAN/S,JOIN/S", args, NULL);
+    rda = ReadArgs((STRPTR)"LIST/S,VERBOSE/S,START/S,STOP/S,QUIET/S,DIAG/S,ALL/S,RESET/S,DUMP/S,SECS/K/N,TO/K,WIFI/S,SCAN/S,JOIN/S,ARP/K", args, NULL);
     if (!rda) { PrintFault(IoErr(), (STRPTR)"ZZPlug"); return RETURN_FAIL; }
     if (args[8]) {
         char to[256];
@@ -272,6 +272,20 @@ int main(void)
         to[sizeof(to) - 1] = 0;
         FreeArgs(rda);
         return dump(secs, to);
+    }
+    if (args[14]) {                             /* WIFI ARP=a.b.c.d: a test of sending over the WiFi */
+        unsigned a, b2, c, d;
+        struct MsgPort *rp = CreateMsgPort();
+        char out[200];
+        int r;
+        if (sscanf((char *)args[14], "%u.%u.%u.%u", &a, &b2, &c, &d) != 4 || a == 0 || a > 255) { FreeArgs(rda); printf("ARP=a.b.c.d\n"); return RETURN_ERROR; }
+        FreeArgs(rda);
+        if (!rp) return RETURN_FAIL;
+        r = ask_daemon(ZZP_MSG_WIFI, (LONG)((a << 24) | (b2 << 16) | (c << 8) | d), out, sizeof(out), NULL, rp);
+        DeleteMsgPort(rp);
+        if (r == -2) { printf("ZZPlug is not running\n"); return RETURN_WARN; }
+        fputs(out, stdout);
+        return r ? RETURN_WARN : RETURN_OK;
     }
     if (args[11] || args[12] || args[13]) {
         int scan = args[12] ? 1 : args[13] ? 2 : 0;

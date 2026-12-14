@@ -571,17 +571,27 @@ static void survey(struct zzp_wifi *w, const uint8_t *p, uint32_t n)
             if (e[0] == 48 && e[1] >= 2) b.sec |= WSEC_WPA2 | suites(e + 4, e[1] - 2, rsn_oui);
             if (e[0] == 221 && e[1] >= 6 && !memcmp(e + 2, wpa_oui, 4))
                 b.sec |= WSEC_WPA | suites(e + 8, e[1] - 6, wpa_oui);
-            if (e[0] == 3 && e[1] >= 1 && !b.channel) b.channel = e[2];
+            if (e[0] == 3 && e[1] >= 1 && e[2] >= 1 && e[2] <= 14) b.channel = e[2];   /* the AP's own word (the firmware's
+                                                 * may be a neighbouring channel it overheard) */
             left -= (uint32_t)e[1] + 2;
             e += e[1] + 2;
         }
     }
     if (le32(p + 48) && !(b.sec & (WSEC_WPA | WSEC_WPA2))) b.sec |= WSEC_WEP;
-    if (w->want_ssid[0] && b.ssid[0] && !strcmp(b.ssid, w->want_ssid) && n <= WIFI_RAWMAX &&
-        (!w->target_len || b.signal >= w->target_signal)) {
-        memcpy(w->target, p, n);                /* the network to join: its strongest access point */
-        w->target_len = n;
-        w->target_signal = b.signal;
+    if (w->want_ssid[0] && b.ssid[0] && !strcmp(b.ssid, w->want_ssid) && n <= WIFI_RAWMAX) {
+        /* the strongest access point of the network, but one that gave no
+         * beacon on that channel only when there is nothing else */
+        int bad = 0, i, tbad = 0;
+        for (i = 0; i < w->navoid; i++) {
+            if (!memcmp(w->avoid[i], b.bssid, 6) && w->avoid[i][6] == b.channel) bad = 1;
+            if (w->target_len && !memcmp(w->avoid[i], w->target + 4, 6) && w->avoid[i][6] == w->target_channel) tbad = 1;
+        }
+        if (!w->target_len || (tbad && !bad) || (bad == tbad && b.signal >= w->target_signal)) {
+            memcpy(w->target, p, n);
+            w->target_len = n;
+            w->target_signal = b.signal;
+            w->target_channel = b.channel;
+        }
     }
     for (k = 0; k < w->nbss; k++)
         if (!memcmp(w->bss[k].bssid, b.bssid, 6)) { w->bss[k] = b; return; }   /* seen again: the newer one */
@@ -637,7 +647,7 @@ static void events(struct zzp_wifi *w, const uint8_t *p, uint32_t n)
     }
 }
 
-static void rx_frame(struct zzp_wifi *w, const uint8_t *f, uint32_t n);
+static void rx_frame(struct zzp_wifi *w, const uint8_t *f, uint32_t n, uint32_t dw0);
 
 void zzp_wifi_rx(struct zzp_wifi *w, const uint8_t *buf, uint32_t len)
 {
@@ -652,7 +662,7 @@ void zzp_wifi_rx(struct zzp_wifi *w, const uint8_t *buf, uint32_t len)
         }
         if (!plen) return;
         w->rx_frames++;
-        if (off + 24 + info + plen <= len) rx_frame(w, buf + off + 24 + info, plen);
+        if (off + 24 + info + plen <= len) rx_frame(w, buf + off + 24 + info, plen, dw0);
         step = (plen + info + 24 + 127) & ~127UL;
         off += step;
     }
@@ -732,6 +742,13 @@ static void join_now(struct zzp_wifi *w)
     if (!w->target_len) { fail(w, "the network was not found (out of range, or its name is wrong)"); return; }
     memcpy(w->bssid, w->target + 4, 6);
     w->channel = (uint8_t)le32(w->target + 72);
+    {   /* the channel the AP names in its DS Parameter Set, not the one it was overheard on */
+        const uint8_t *ds = target_ie(w, 3);
+        if (ds && ds[1] >= 1 && ds[2] >= 1 && ds[2] <= 14 && ds[2] != w->channel) {
+            w->channel = ds[2];
+            put32(w->target + 72, ds[2]);
+        }
+    }
     wpa = !w->want_open;
     if (wpa) {
         uint8_t sec;
@@ -790,8 +807,15 @@ static void join_event(struct zzp_wifi *w, const uint8_t *p, uint32_t n)
         w->link = w->want_open ? LINK_UP : LINK_KEYS;
         return;
     }
+    if (w->join_res == -3) {                    /* no beacon there: try another record next time */
+        if (w->navoid == 4) { memmove(w->avoid[0], w->avoid[1], sizeof(w->avoid[0]) * 3); w->navoid--; }
+        memcpy(w->avoid[w->navoid], w->bssid, 6);
+        w->avoid[w->navoid][6] = w->channel;
+        w->navoid++;
+    }
     fail(w, w->join_res == -1 ? "the network refused us (authentication failed)" :
             w->join_res == -2 ? "the network refused us (association failed)" :
+            w->join_res == -3 ? "no beacon from the access point on its channel" :
             w->join_res == -4 ? "the network did not answer (timed out)" : "the join failed");
 }
 
@@ -809,6 +833,7 @@ int zzp_wifi_connect(struct zzp_wifi *w, const char *ssid, const uint8_t *pmk, c
     w->target_len = 0;
     w->target_signal = 0;
     w->join_due = 0;
+    w->keys_in = 0;
     w->link = LINK_SCANNING;
     k = zzp_wifi_scan_start(w);
     if (k != XS_OK) fail(w, "the scan could not be started");
@@ -829,6 +854,7 @@ int zzp_wifi_disconnect(struct zzp_wifi *w)
     if (w->link == LINK_JOINING || w->link == LINK_KEYS || w->link == LINK_UP) r = zzp_wifi_h2c(w, H2C_DISCONNECT, z, 4);
     w->link = LINK_DOWN;
     w->link_why = NULL;
+    w->keys_in = 0;
     w->want_ssid[0] = 0;
     memset(w->want_pmk, 0, 32);
     memset(&w->wpa, 0, sizeof(w->wpa));
@@ -839,32 +865,48 @@ int zzp_wifi_disconnect(struct zzp_wifi *w)
 
 int zzp_wifi_send(struct zzp_wifi *w, const uint8_t dst[6], uint16_t ethertype, const uint8_t *data, uint32_t len)
 {
-    uint8_t buf[R8712_TXDESC + 8 + 24 + 8 + 1600];
-    uint32_t hl = w->qos ? 26 : 24, sz = hl + 8 + len, off = R8712_TXDESC, wr;
+    uint8_t buf[R8712_TXDESC + 8 + 26 + 8 + 8 + 1600 + 8];
+    uint32_t hl = w->qos ? 26 : 24, iv = w->keys_in ? 8 : 0, sz = hl + iv + 8 + len, off = R8712_TXDESC, wr;
     uint8_t *f;
     if (w->state != WIFI_RUNNING || !w->ep_be) return XS_OFFLINE;
     if (len > 1600) return XS_BADPARAM;
+    if (ethertype != 0x888E && w->link != LINK_UP) return XS_OFFLINE;
     memset(buf, 0, R8712_TXDESC + 8);
     if ((sz + R8712_TXDESC) % (w->mps ? w->mps : 512) == 0) off += 8;
     put32(buf, (sz & 0xffff) | ((off & 0xff) << 16) | (1UL << 31) | (1UL << 27) | (1UL << 26));   /* OWN FSG LSG */
-    put32(buf + 4, 5UL | (3UL << 8) | (w->qos ? 0 : (1UL << 16)));   /* the AP's entry (5), queue BE, [not QoS] */
-    if (dst[0] & 1) put32(buf + 8, 1UL << 7);           /* broadcast / multicast */
-    if (ethertype == 0x888E) {                          /* EAPOL at 1 Mbit/s, as r8712u sends it */
+    /* the AP's entry (5), queue BE, [not QoS]. Everything goes to the AP (a
+     * station sends no broadcast itself), so the BMC bit stays off. Frames are
+     * encrypted here (CCMP in software, r8712u's way when it does not trust
+     * the chip), so no security type is set for the chip. */
+    put32(buf + 4, 5UL | (3UL << 8) | (w->qos ? 0 : (1UL << 16)));
+    if (ethertype == 0x888E || ethertype == 0x0806) {   /* EAPOL and ARP at 1 Mbit/s, as r8712u sends them */
         put32(buf + 16, 0x80000000UL);
         put32(buf + 20, 0x001f8000UL);
     }
     f = buf + off;
     memset(f, 0, hl);
-    f[0] = (uint8_t)(w->qos ? 0x88 : 0x08); f[1] = 0x01;   /* (QoS) data, to the AP */
+    f[0] = (uint8_t)(w->qos ? 0x88 : 0x08);             /* (QoS) data, */
+    f[1] = (uint8_t)(0x01 | (w->keys_in ? 0x40 : 0));   /* to the AP, [protected] */
     memcpy(f + 4, w->bssid, 6);
     memcpy(f + 10, w->mac, 6);
     memcpy(f + 16, dst, 6);                             /* QoS control (TID 0) stays 0 */
-    memcpy(f + hl, "\xAA\xAA\x03\x00\x00\x00", 6);      /* LLC/SNAP */
-    f[hl + 6] = (uint8_t)(ethertype >> 8); f[hl + 7] = (uint8_t)ethertype;
-    memcpy(f + hl + 8, data, len);
+    memcpy(f + hl + iv, "\xAA\xAA\x03\x00\x00\x00", 6);  /* LLC/SNAP */
+    f[hl + iv + 6] = (uint8_t)(ethertype >> 8); f[hl + iv + 7] = (uint8_t)ethertype;
+    memcpy(f + hl + iv + 8, data, len);
+    if (iv) {                                           /* CCMP: header, then the body and the MIC, sealed here */
+        uint64_t pn = w->tx_pn++;
+        uint8_t *c = f + hl;
+        c[0] = (uint8_t)pn; c[1] = (uint8_t)(pn >> 8); c[2] = 0; c[3] = 0x20;   /* ext IV, key 0 */
+        c[4] = (uint8_t)(pn >> 16); c[5] = (uint8_t)(pn >> 24); c[6] = (uint8_t)(pn >> 32); c[7] = (uint8_t)(pn >> 40);
+        zzp_ccmp_encrypt(w->wpa.ptk + 32, f, hl, pn, f + hl + 8, 8 + len, w->crypt);
+        memcpy(f + hl + 8, w->crypt, 8 + len + 8);
+        sz += 8;
+        put32(buf, (sz & 0xffff) | ((off & 0xff) << 16) | (1UL << 31) | (1UL << 27) | (1UL << 26));
+    }
     wr = off + sz;
     if (bulk_out(w, w->ep_be, buf, wr) != XS_OK) return w->err;
     w->tx_frames++;
+    if (ethertype != 0x888E) w->tx_data++;
     return XS_OK;
 }
 
@@ -878,6 +920,8 @@ static void install_keys(struct zzp_wifi *w, int pairwise)
         memcpy(sta + 7, w->wpa.ptk + 32, 16);           /* TK */
         zzp_wifi_h2c(w, H2C_SETSTAKEY, sta, 23);
         memset(sta, 0, sizeof(sta));
+        w->keys_in = 1;
+        w->tx_pn = 1;                                   /* a new key: packet numbers from 1 */
     }
     memset(grp, 0, sizeof(grp));
     grp[0] = (uint8_t)(w->wpa.group_cipher == 2 ? 2 : 4);   /* TKIP or AES */
@@ -888,28 +932,73 @@ static void install_keys(struct zzp_wifi *w, int pairwise)
     memset(grp, 0, sizeof(grp));
 }
 
-static void rx_frame(struct zzp_wifi *w, const uint8_t *f, uint32_t n)
+static void rx_frame(struct zzp_wifi *w, const uint8_t *f, uint32_t n, uint32_t dw0)
 {
-    uint32_t fc, hl;
+    uint32_t fc, hl, body, blen;
+    const uint8_t *pl;
     uint8_t out[600];
     int r;
     if (n < 24) return;
     fc = (uint32_t)(f[0] | (f[1] << 8));
     if (((fc >> 2) & 3) != 2) return;                   /* not a data frame */
+    if ((fc >> 4) & 4) return;                          /* null data: no payload */
+    if ((fc & 0x0300) != 0x0200) return;                /* only from the AP (FromDS, not ToDS) */
     hl = 24;
-    if (fc & 0x80) hl += 2;                             /* QoS data */
+    if (fc & 0x80) {                                    /* QoS data */
+        if (f[24] & 0x80) { w->rx_dropped++; w->drop_why = 2; w->drop_len = n; return; }  /* an A-MSDU: not taken apart */
+        hl += 2;
+    }
     if ((fc & 0x80) && (fc & 0x8000)) hl += 4;          /* + HT control */
-    if (fc & 0x4000) hl += 8;                           /* protected: the CCMP header (the chip decrypted it) */
-    if (n < hl + 8 || memcmp(f + hl, "\xAA\xAA\x03\x00\x00\x00", 6)) return;
-    if (f[hl + 6] != 0x88 || f[hl + 7] != 0x8E) return; /* only EAPOL for now */
-    if (w->link != LINK_KEYS && w->link != LINK_UP) return;
-    w->eapol_in++;
-    r = zzp_wpa_rx(&w->wpa, f + hl + 8, n - hl - 8, out, sizeof(out));
-    if (r > 0 && zzp_wifi_send(w, w->bssid, 0x888E, out, (uint32_t)r) == XS_OK) w->eapol_out++;
-    memset(out, 0, sizeof(out));
-    if (w->wpa.state == WPA_DONE && w->link == LINK_KEYS) { install_keys(w, 1); w->link = LINK_UP; }
-    else if (w->wpa.state == WPA_REKEYED) { install_keys(w, 0); w->wpa.state = WPA_DONE; }
-    else if (w->wpa.state == WPA_FAILED) fail(w, w->wpa.why ? w->wpa.why : "the key exchange failed");
+    body = hl;
+    blen = n > hl ? n - hl : 0;
+    if (f[4] & 1) w->rx_group++; else w->rx_unicast++;
+    pl = f + body;
+    if (fc & 0x4000) {                                  /* protected */
+        const uint8_t *c = f + hl;
+        if (blen < 16) return;
+        if (dw0 & (1UL << 27)) {                        /* the chip left it encrypted: CCMP here */
+            uint64_t pn = (uint64_t)c[0] | ((uint64_t)c[1] << 8) | ((uint64_t)c[4] << 16) | ((uint64_t)c[5] << 24) |
+                          ((uint64_t)c[6] << 32) | ((uint64_t)c[7] << 40);
+            const uint8_t *key = (f[4] & 1) ? w->wpa.gtk : w->wpa.ptk + 32;
+            if (!w->keys_in || blen - 8 > sizeof(w->crypt) || ((f[4] & 1) && w->wpa.group_cipher != 4) ||
+                !zzp_ccmp_decrypt(key, f, hl, pn, c + 8, blen - 8, w->crypt)) { w->rx_badmic++; return; }
+            w->rx_swdec++;
+            pl = w->crypt;
+            blen -= 16;
+        } else {                                        /* the chip decrypted it: its CCMP header and MIC are still there */
+            pl = f + body + 8;
+            blen -= 16;
+        }
+    }
+    if (blen < 8 || memcmp(pl, "\xAA\xAA\x03\x00\x00\x00", 6)) {
+        uint32_t k = n - hl < 22 ? n - hl : 22;
+        w->rx_dropped++;
+        w->drop_head[0] = f[0]; w->drop_head[1] = f[1];
+        memcpy(w->drop_head + 2, f + hl, k);
+        w->drop_len = n;
+        w->drop_why = 1;
+        return;
+    }
+    if (pl[6] == 0x88 && pl[7] == 0x8E) {   /* EAPOL: the key handshakes */
+        if (w->link != LINK_KEYS && w->link != LINK_UP) return;
+        w->eapol_in++;
+        r = zzp_wpa_rx(&w->wpa, pl + 8, blen - 8, out, sizeof(out));
+        if (r > 0 && zzp_wifi_send(w, w->bssid, 0x888E, out, (uint32_t)r) == XS_OK) w->eapol_out++;
+        memset(out, 0, sizeof(out));
+        if (w->wpa.state == WPA_DONE && w->link == LINK_KEYS) { install_keys(w, 1); w->link = LINK_UP; }
+        else if (w->wpa.state == WPA_REKEYED) { install_keys(w, 0); w->wpa.state = WPA_DONE; }
+        else if (w->wpa.state == WPA_FAILED) fail(w, w->wpa.why ? w->wpa.why : "the key exchange failed");
+        return;
+    }
+    if (w->link != LINK_UP || !w->deliver) return;
+    if (!memcmp(f + 16, w->mac, 6)) return;             /* our own broadcast, back from the AP */
+    if (blen - 8 + 14 > sizeof(w->rxeth)) { w->rx_dropped++; return; }
+    memcpy(w->rxeth, f + 4, 6);                         /* to: address 1 */
+    memcpy(w->rxeth + 6, f + 16, 6);                    /* from: address 3 */
+    w->rxeth[12] = pl[6]; w->rxeth[13] = pl[7];
+    memcpy(w->rxeth + 14, pl + 8, blen - 8);
+    w->rx_data++;
+    w->deliver(w->deliver_ctx, w->rxeth, 14 + blen - 8);
 }
 
 /* ---- start-up ---------------------------------------------------------------- */

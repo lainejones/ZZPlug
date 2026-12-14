@@ -113,6 +113,7 @@ static void sim_ap_join(void);
 static int sim_ap_tx(const uint8_t *frame, uint32_t n);
 static void sim_key(int code, const uint8_t *p, uint32_t n);
 static int join_ok = 1;                     /* what the simulated AP answers a join with */
+static int join_answer = 0;                 /* != 0: the firmware's join result instead (-3 = no beacon) */
 static uint8_t join_parm[400]; static uint32_t join_len;
 static int opmode_set, auth_set;
 
@@ -169,7 +170,8 @@ static uint32_t bss_make(uint8_t *b, const uint8_t *mac, const char *ssid, int c
 }
 
 static const uint8_t RSN_PSK_HT[] = { 48, 20, 1, 0, 0x00, 0x0F, 0xAC, 4, 1, 0, 0x00, 0x0F, 0xAC, 4, 1, 0, 0x00, 0x0F, 0xAC, 2, 0, 0,
-                                      45, 26, 0x6E, 0x01, 0x17, 0xff, 0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+                                      45, 26, 0x6E, 0x01, 0x17, 0xff, 0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                                      3, 1, 11 };   /* overheard on 6, says 11 */
 static const uint8_t RSN_MIXED[] = { 48, 24, 1, 0, 0x00, 0x0F, 0xAC, 4, 1, 0, 0x00, 0x0F, 0xAC, 4, 2, 0, 0x00, 0x0F, 0xAC, 2, 0x00, 0x0F, 0xAC, 8, 0x80, 0 };
 static const uint8_t RSN_EAP[] = { 48, 20, 1, 0, 0x00, 0x0F, 0xAC, 4, 1, 0, 0x00, 0x0F, 0xAC, 4, 1, 0, 0x00, 0x0F, 0xAC, 1, 0, 0 };
 static const uint8_t WPA_TKIP[] = { 221, 22, 0x00, 0x50, 0xF2, 1, 1, 0, 0x00, 0x50, 0xF2, 2, 1, 0, 0x00, 0x50, 0xF2, 2, 1, 0, 0x00, 0x50, 0xF2, 2 };
@@ -456,6 +458,46 @@ static uint8_t sim_pmk[32];
 static int ap_done, ap_bad, sta_key_ok, grp_key_ok, join_bad, m1_sent;
 static const uint8_t SIM_BSSID[6] = { 2, 0, 0, 0, 0, 1 };
 
+static uint8_t data_tx[4][200];
+static uint32_t data_len[4];
+static int data_n;
+static uint8_t got_eth[1600];
+static uint32_t got_len;
+static int got_n;
+
+static void collect(void *ctx, const uint8_t *eth, uint32_t len)
+{
+    (void)ctx;
+    memcpy(got_eth, eth, len < sizeof(got_eth) ? len : sizeof(got_eth));
+    got_len = len;
+    got_n++;
+}
+
+/* a data frame from the AP: QoS, maybe protected (then with a CCMP header and an 8-byte MIC left on) */
+static void sim_data_to_sta(const uint8_t *da, const uint8_t *sa, uint16_t type, const uint8_t *pl, int n, int prot)
+{
+    uint8_t *t = rx_new(0);
+    uint8_t *f = t + 24;
+    uint32_t len = 26 + (prot ? 8 : 0) + 8 + (uint32_t)n + (prot ? 8 : 0), o = 26;
+    p32(t, len);
+    memset(f, 0, 26);
+    f[0] = 0x88; f[1] = (uint8_t)(0x02 | (prot ? 0x40 : 0));
+    memcpy(f + 4, da, 6); memcpy(f + 10, SA.aa, 6); memcpy(f + 16, sa, 6);
+    if (prot) { memcpy(f + o, "\x07\x00\x00\x20\x00\x00\x00\x00", 8); o += 8; }
+    memcpy(f + o, "\xAA\xAA\x03\x00\x00\x00", 6); f[o + 6] = (uint8_t)(type >> 8); f[o + 7] = (uint8_t)type; o += 8;
+    memcpy(f + o, pl, (size_t)n); o += (uint32_t)n;
+    if (prot == 2) {                            /* left encrypted by the chip: really sealed, SWDEC set */
+        uint8_t tmp[1600];
+        const uint8_t *key = (da[0] & 1) ? SA.gtk : SA.ptk + 32;
+        if (da[0] & 1) f[29] = 0x60;            /* group key 1 */
+        zzp_ccmp_encrypt(key, f, 26, 7, f + 34, 8 + (uint32_t)n, tmp);
+        memcpy(f + 34, tmp, 8 + (size_t)n + 8);
+        p32(t, len | (1UL << 27));
+    } else if (prot) memset(f + o, 0xEE, 8);    /* the MIC the chip leaves behind */
+    rxqlen[rxq_tail] = 24 + len;
+    rx_push();
+}
+
 static void sim_eapol_to_sta(const uint8_t *e, int n)
 {
     uint8_t *t = rx_new(0);
@@ -489,7 +531,8 @@ static void sim_ap_join(void)
                 join_parm[116 + 34] != 221 || join_parm[116 + 43] != 45 || join_parm[116 + 45] != 0xE2)) join_bad++;
     if (opmode_set != 1 || auth_set != ((wpa ? 2 : 0) | 0x100)) join_bad++;
     memset(ev, 0, sizeof(ev));
-    p32(ev + 24, (uint32_t)(join_ok ? 1 : -2));
+    p32(ev + 24, (uint32_t)(join_answer ? join_answer : join_ok ? 1 : -2));
+    if (join_answer) { memcpy(ev + 28, join_parm, 116); rx_new(1); rx_event(10, ev, 28 + 116, 0); rx_push(); return; }
     memcpy(ev + 28, join_parm, 116);
     rx_new(1); rx_event(10, ev, 28 + 116, 0); rx_push();
     if (!join_ok || !wpa) return;
@@ -513,7 +556,11 @@ static int sim_ap_tx(const uint8_t *p, uint32_t n)
     sz = dw0 & 0xffff; off = (dw0 >> 16) & 0xff;
     if (off != 32 || sz + 32 != n || (dw1 & 0x1f) != 5 || ((dw1 >> 8) & 0x1f) != 3 || (dw1 & (1UL << 16)) || le32t(p + 16) != 0x80000000UL) ap_bad++;
     f = p + off;                                                /* HomeNet does 802.11n: QoS data frames */
-    if (f[0] != 0x88 || f[1] != 0x01 || memcmp(f + 4, SA.aa, 6) || memcmp(f + 10, MAC, 6) ||
+    if ((f[1] & 0x40) && memcmp(f + 34, "\xAA\xAA\x03\x00\x00\x00\x88\x8E", 8)) {   /* an encrypted data frame */
+        if (data_n < 4) { memcpy(data_tx[data_n], p, n < 200 ? n : 200); data_len[data_n] = n; data_n++; }
+        return XS_OK;
+    }
+    if (f[0] != 0x88 || (f[1] & ~0x40) != 0x01 || memcmp(f + 4, SA.aa, 6) || memcmp(f + 10, MAC, 6) ||
         memcmp(f + 26, "\xAA\xAA\x03\x00\x00\x00\x88\x8E", 8)) { ap_bad++; return XS_OK; }
     e = f + 34;
     sz -= 2;
@@ -564,10 +611,57 @@ static void test_join(struct zzp_wifi *w)
     st = run_link(w, buf);
     CHECK(st == LINK_UP, "WPA2 join: link %s (%s)", zzp_wifi_link_name(st), w->link_why ? w->link_why : "");
     CHECK(join_bad == 0, "the join command was malformed (%d)", join_bad);
-    CHECK(!memcmp(w->bssid, SIM_BSSID, 6) && w->channel == 6, "joined the wrong access point");
+    CHECK(!memcmp(w->bssid, SIM_BSSID, 6) && w->channel == 11 && le32t(join_parm + 72) == 11, "joined the wrong access point or channel (%d)", w->channel);
     CHECK(ap_done && ap_bad == 0, "the AP did not finish (done %d, bad %d)", ap_done, ap_bad);
     CHECK(w->eapol_in == 2 && w->eapol_out == 2, "EAPOL in %u out %u", (unsigned)w->eapol_in, (unsigned)w->eapol_out);
     CHECK(sta_key_ok && grp_key_ok, "keys into the chip: pairwise %d group %d", sta_key_ok, grp_key_ok);
+
+    /* data: in, as Ethernet; out, encrypted */
+    {
+        static const uint8_t ip[20] = { 0x45, 0, 0, 20, 0, 1, 0, 0, 64, 1, 0, 0, 192, 168, 50, 1, 192, 168, 50, 36 };
+        static const uint8_t bc[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff }, router[6] = { 4, 0x42, 0x1A, 0x60, 0x40, 0xA0 };
+        static const uint8_t arp[28] = { 0, 1, 8, 0, 6, 4, 0, 1 };
+        uint8_t big[1500];
+        int i;
+        w->deliver = collect;
+        got_n = 0;
+        sim_data_to_sta(MAC, router, 0x0800, ip, 20, 1);
+        run_link(w, buf);
+        CHECK(got_n == 1 && got_len == 14 + 20 && !memcmp(got_eth, MAC, 6) && !memcmp(got_eth + 6, router, 6) &&
+              got_eth[12] == 8 && got_eth[13] == 0 && !memcmp(got_eth + 14, ip, 20), "an encrypted IP frame in: n %d len %u", got_n, (unsigned)got_len);
+        sim_data_to_sta(bc, router, 0x0806, arp, 28, 0);
+        sim_data_to_sta(bc, MAC, 0x0806, arp, 28, 0);         /* our own broadcast, back from the AP */
+        run_link(w, buf);
+        CHECK(got_n == 2 && got_len == 14 + 28 && got_eth[13] == 6, "broadcast ARP in, own echo dropped: n %d", got_n);
+        sim_data_to_sta(MAC, router, 0x0800, ip, 20, 2);           /* left encrypted: CCMP in software */
+        sim_data_to_sta(bc, router, 0x0806, arp, 28, 2);           /* the same with the group key */
+        run_link(w, buf);
+        CHECK(got_n == 4 && got_len == 14 + 28 && w->rx_swdec == 2 && w->rx_badmic == 0, "software-decrypted frames: n %d, swdec %u, bad %u",
+              got_n, (unsigned)w->rx_swdec, (unsigned)w->rx_badmic);
+        data_n = 0;
+        for (i = 0; i < 1500; i++) big[i] = (uint8_t)i;
+        CHECK(zzp_wifi_send(w, router, 0x0800, ip, 20) == XS_OK && zzp_wifi_send(w, bc, 0x0806, arp, 28) == XS_OK, "send");
+        CHECK(zzp_wifi_send(w, router, 0x0800, big, 1500) == XS_OK, "a full-size frame");
+        CHECK(data_n == 3, "%d data frames went out", data_n);
+        if (data_n == 3) {
+            const uint8_t *d0 = data_tx[0], *f0 = d0 + 32, *f1 = data_tx[1] + 32;
+            uint32_t dw1 = le32t(d0 + 4);
+            CHECK(f0[0] == 0x88 && f0[1] == 0x41 && !memcmp(f0 + 4, SA.aa, 6) && !memcmp(f0 + 10, MAC, 6) && !memcmp(f0 + 16, router, 6),
+                  "data header wrong");
+            CHECK(((dw1 >> 22) & 3) == 0 && !(le32t(d0 + 8) & 0x80) && (dw1 & 0x1f) == 5, "descriptor: chip AES %lu, BMC, mac id", (unsigned long)((dw1 >> 22) & 3));
+            CHECK(f0[26] == 1 && f0[27] == 0 && f0[28] == 0 && f0[29] == 0x20 && f1[26] == 2 && !memcmp(f1 + 16, bc, 6),
+                  "CCMP packet numbers %d %d, ext IV %02X", f0[26], f1[26], f0[29]);
+            {   /* sealed in software: the AP's own key opens it */
+                uint8_t plain[40];
+                int ok = zzp_ccmp_decrypt(SA.ptk + 32, f0, 26, 1, f0 + 34, 8 + 20 + 8, plain);
+                CHECK(ok && !memcmp(plain, "\xAA\xAA\x03\x00\x00\x00\x08\x00", 8) && !memcmp(plain + 8, ip, 20) &&
+                      data_len[0] == 32 + 26 + 8 + 8 + 20 + 8, "payload, MIC or length wrong (%u, mic %d)", (unsigned)data_len[0], ok);
+            }
+            CHECK(data_len[2] == 32 + 26 + 8 + 8 + 1500 + 8, "full-size length %u", (unsigned)data_len[2]);
+        }
+        CHECK(zzp_wifi_send(w, router, 0x0800, big, 1601) == XS_BADPARAM, "an oversized frame was taken");
+        w->deliver = NULL;
+    }
 
     /* the wrong passphrase: the AP sends message 1 again, then drops us */
     rxq_head = rxq_tail = 0; ap_done = 0; m1_sent = 0;
@@ -586,6 +680,17 @@ static void test_join(struct zzp_wifi *w)
     zzp_wifi_connect(w, "Cafe", NULL, seed);
     st = run_link(w, buf);
     CHECK(st == LINK_UP && !sta_key_ok && join_bad == 0, "open join: %s (%s)", zzp_wifi_link_name(st), w->link_why ? w->link_why : "");
+
+    /* no beacon on that channel: noted, and the next try still joins (nothing else to pick) */
+    rxq_head = rxq_tail = 0; join_answer = -3;
+    zzp_wifi_connect(w, "HomeNet", sim_pmk, seed);
+    st = run_link(w, buf);
+    CHECK(st == LINK_FAILED && strstr(w->link_why, "no beacon") && w->navoid == 1 && w->avoid[0][6] == 11,
+          "no beacon: %s (%d noted)", w->link_why ? w->link_why : "", w->navoid);
+    join_answer = 0; rxq_head = rxq_tail = 0; ap_done = 0; m1_sent = 0;
+    zzp_wifi_connect(w, "HomeNet", sim_pmk, seed);
+    st = run_link(w, buf);
+    CHECK(st == LINK_UP && ap_done, "after no beacon: %s (%s)", zzp_wifi_link_name(st), w->link_why ? w->link_why : "");
 
     /* refused, not there, WPA2 asked of an open network, WEP */
     rxq_head = rxq_tail = 0; join_ok = 0;
@@ -636,6 +741,20 @@ static void test_handshake(void)
     memset(key20, 0x0b, 20);
     zzp_prf(key20, 20, "prefix", (const uint8_t *)"Hi There", 8, prf, 64);
     CHECK(hex_is(prf, 64, "bcd4c650b30b9684951829e0d75f9d54b862175ed9f00606e17d8da35402ffee75df78c3d31e0f889f012120c0862beb67753e7439ae242edb8373698356cf5a"), "PRF-512");
+
+    /* CCMP: the IEEE 802.11 Annex M test vector */
+    {
+        static const uint8_t tk[16] = { 0xc9,0x7c,0x1f,0x67,0xce,0x37,0x11,0x85,0x51,0x4a,0x8a,0x19,0xf2,0xbd,0xd5,0x2f };
+        static const uint8_t hdr[24] = { 0x08,0x48,0xc3,0x2c,0x0f,0xd2,0xe1,0x28,0xa5,0x7c,0x50,0x30,0xf1,0x84,0x44,0x08,
+                                         0xab,0xae,0xa5,0xb8,0xfc,0xba,0x80,0x33 };
+        static const uint8_t pt[20] = { 0xf8,0xba,0x1a,0x55,0xd0,0x2f,0x85,0xae,0x96,0x7b,0xb6,0x2f,0xb6,0xcd,0xa8,0xeb,0x7e,0x78,0xa0,0x50 };
+        uint8_t ct[28], back[20];
+        zzp_ccmp_encrypt(tk, hdr, 24, 0xB5039776E70CULL, pt, 20, ct);
+        CHECK(hex_is(ct, 28, "f3d0a2fe9a3dbf2342a643e43246e80c3c04d0197845ce0b16f97623"), "CCMP encrypt (802.11 Annex M)");
+        CHECK(zzp_ccmp_decrypt(tk, hdr, 24, 0xB5039776E70CULL, ct, 28, back) && !memcmp(back, pt, 20), "CCMP decrypt");
+        ct[3] ^= 1;
+        CHECK(!zzp_ccmp_decrypt(tk, hdr, 24, 0xB5039776E70CULL, ct, 28, back), "a damaged CCMP frame passed");
+    }
 
     /* the 4-way handshake, nonces fixed so the PTK can be checked against Python's */
     memset(&a, 0, sizeof(a));
@@ -748,7 +867,7 @@ int main(void)
             if (b->bssid[5] == 5) b5 = b;
             if (b->bssid[5] == 6) b6 = b;
         }
-        CHECK(b1 && !strcmp(b1->ssid, "HomeNet") && b1->channel == 6 && b1->signal == 80, "HomeNet wrong");
+        CHECK(b1 && !strcmp(b1->ssid, "HomeNet") && b1->channel == 11 && b1->signal == 80, "HomeNet wrong (channel %d)", b1 ? b1->channel : -1);
         if (b1) { zzp_wifi_sec_text(b1->sec, sec); CHECK(!strcmp(sec, "WPA2-PSK") && (b1->sec & WSEC_CCMP), "HomeNet: %s", sec); }
         if (b2) { zzp_wifi_sec_text(b2->sec, sec); CHECK(!strcmp(sec, "open") && b2->channel == 1, "Cafe: %s ch %d", sec, b2->channel); }
         if (b3) { zzp_wifi_sec_text(b3->sec, sec); CHECK(!strcmp(sec, "WPA2/WPA3") && b3->ssid[0] == 0, "hidden: %s '%s'", sec, b3->ssid); }

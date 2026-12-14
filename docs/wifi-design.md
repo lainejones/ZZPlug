@@ -8,6 +8,24 @@ firmware 11EC running, with 0 failed transfers. Code: `src/wifi.c` (portable),
 Known: every bus rescan (any plug or unplug) powers the adapter up and sends
 the firmware again; how long that holds the mouse has not been measured.
 
+**zzwifi.device (milestone 3), 2026-12-14: works with PrismNet and Roadshow.**
+On the A4000 (a fixed address on the home network, next to the wired
+ZZ9000Net): PrismNet's `wifi0` answered pings from a PC over the WiFi both
+ways (7 of 8, 14-60 ms); Roadshow's `ZZWiFi` interface answered 6 of 6 and
+its statistics show the device's frames. What it took:
+- **CCMP in software**, both ways where needed. Frames the chip is asked to
+  encrypt never reach the network; r8712u itself encrypts in software
+  unless received frames prove the chip decrypts. ZZPlug always seals in
+  software (wpa.c, checked against the 802.11 Annex M vector) and decrypts
+  in software what the chip leaves encrypted (RX descriptor bit 27). The
+  router counted our frames as decrypted ("rx decrypt succeeds").
+- **The channel in the AP's own DS Parameter Set**, and if a join still finds
+  no beacon (firmware result -3), that access point and channel are avoided
+  on the next try a few seconds later; the other mesh node then joins.
+- Data frames as QoS data to the AP, EAPOL and ARP at 1 Mbit/s (as r8712u).
+Open: DHCP over the WiFi; throughput; why the router once dropped the
+link after a reboot (ZZPlug rejoined on its own); A-MSDU frames are dropped.
+
 **Joining (milestone 4 before 3), 2026-12-14: works.** With the key saved in
 ZZWiFi, ZZPlug joined Laine's WPA2/WPA3 home network on the A4000 by itself
 after a reboot: WPA2-PSK, CCMP, association id 28, the 4-way handshake done

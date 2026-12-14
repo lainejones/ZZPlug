@@ -17,10 +17,10 @@ USB port, or plug into the A314's Raspberry Pi, and your devices work:
                its own name (CF0:), with FFS, PFS3 or SFS as installed, or
                the filesystem stored on the disk
   hubs         USB 2.0 hubs, devices found and lost as they are plugged
-  WiFi         (started, not finished) a D-Link DWA-131 rev A1 / Realtek
-               RTL8188SU-RTL8192SU stick: ZZPlug starts it and scans for
-               networks; ZZWiFi keeps their passwords. Joining a network
-               and TCP/IP over it come in a later version. See below.
+  WiFi         (new) a D-Link DWA-131 rev A1 / Realtek RTL8188SU-RTL8192SU
+               stick: joins WPA2-PSK and open networks saved in ZZWiFi, and
+               is zzwifi.device for PrismNet, Roadshow and other stacks.
+               See below.
 
 Install: double-click Install_ZZPlug. It copies ZZPlug to C: and ZZPlugPrefs
 and ZZWiFi to SYS:Prefs, puts this README and the test tools in a ZZPlug drawer where
@@ -62,6 +62,16 @@ password and Save. The password itself is not stored: only the WPA2 key made
 from it, in ENVARC:ZZPlug.wifi. That key still joins the network, so keep
 the file to yourself. Working out a key takes a second on a 68060 and about
 20 seconds on a 14 MHz 68020.
+
+ZZPlug then joins the first saved network it finds, by itself, and again
+when the connection drops (ZZPlug WIFI shows how it goes; ZZPlug WIFI JOIN
+tries at once). WPA2-PSK (with AES) and open networks; not WPA3-only,
+Enterprise or WEP. The network is zzwifi.device, unit 0, an Ethernet-style
+SANA-II device. ZZPlug starts after the network stack in S:User-Startup, so
+add the WiFi interface once ZZPlug runs, for example
+  PrismNet:  NetCtl IFUP wifi0 DEVICE=zzwifi.device ADDRESS=a.b.c.d NETMASK=...
+  Roadshow:  AddNetInterface <a file with device=zzwifi.device and the address>
+Tested with fixed addresses (DHCP over the WiFi not yet).
 
 A314 (new in 0.9): ZZPlug also uses the USB devices plugged into the
 Raspberry Pi of an A314 (or a TF4060), through the Pi's usbhw service

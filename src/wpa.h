@@ -43,6 +43,15 @@ void zzp_aes_dec(const struct zzp_aes *a, const uint8_t in[16], uint8_t out[16])
 void zzp_aes_wrap(const uint8_t kek[16], const uint8_t *in, uint32_t n, uint8_t *out);
 int  zzp_aes_unwrap(const uint8_t kek[16], const uint8_t *in, uint32_t n, uint8_t *out);
 
+/* CCMP (AES-CCM, 8-byte MIC) for one 802.11 data frame: hdr = its MAC header
+ * (24-30 bytes, QoS control included), pn = the packet number. Encrypt:
+ * out = len bytes of ciphertext + the 8-byte MIC. Decrypt: in = ciphertext +
+ * MIC (len counts both), out = len - 8 bytes; 0 = the MIC is wrong. */
+void zzp_ccmp_encrypt(const uint8_t tk[16], const uint8_t *hdr, uint32_t hlen, uint64_t pn,
+                      const uint8_t *in, uint32_t len, uint8_t *out);
+int  zzp_ccmp_decrypt(const uint8_t tk[16], const uint8_t *hdr, uint32_t hlen, uint64_t pn,
+                      const uint8_t *in, uint32_t len, uint8_t *out);
+
 /* ---- the supplicant: the WPA2-PSK handshakes ---------------------------- */
 
 #define EAPOL_KEY_LEN 95            /* the EAPOL-Key body before its key data */

@@ -334,6 +334,115 @@ int zzp_aes_unwrap(const uint8_t kek[16], const uint8_t *in, uint32_t n, uint8_t
     return ok;
 }
 
+
+/* ---- CCMP (802.11i: AES-CCM with M = 8, L = 2) -------------------------------------- */
+
+/* the nonce and the authenticated header (AAD) of a frame */
+static uint32_t ccmp_setup(const uint8_t *h, uint32_t hl, uint64_t pn, uint8_t nonce[13], uint8_t aad[32])
+{
+    int qos = (h[0] & 0x80) && ((h[0] >> 2) & 3) == 2, a4 = (h[1] & 3) == 3;
+    uint32_t n = 0;
+    int i;
+    aad[n++] = (uint8_t)(h[0] & 0x8f);                  /* subtype bits 4-6 masked in data frames */
+    aad[n++] = (uint8_t)((h[1] & (qos ? 0x47 : 0xc7)) | 0x40);  /* retry, power, more data (and order with QoS) masked */
+    memcpy(aad + n, h + 4, 18); n += 18;                /* the three addresses */
+    aad[n++] = (uint8_t)(h[22] & 0x0f);                 /* the fragment number only */
+    aad[n++] = 0;
+    if (a4 && hl >= 30) { memcpy(aad + n, h + 24, 6); n += 6; }
+    if (qos) {
+        uint32_t qo = a4 ? 30 : 24;
+        aad[n++] = (uint8_t)(qo < hl ? h[qo] & 0x0f : 0);   /* the TID only */
+        aad[n++] = 0;
+    }
+    nonce[0] = (uint8_t)(qos ? h[a4 ? 30 : 24] & 0x0f : 0);
+    memcpy(nonce + 1, h + 10, 6);                       /* the transmitter */
+    for (i = 0; i < 6; i++) nonce[7 + i] = (uint8_t)(pn >> (40 - 8 * i));
+    (void)hl;
+    return n;
+}
+
+/* the CBC-MAC of B0, the AAD and the plain text: T (first 8 bytes of x) */
+static void ccm_mac(const struct zzp_aes *a, const uint8_t nonce[13], const uint8_t *aad, uint32_t an,
+                    const uint8_t *pt, uint32_t len, uint8_t x[16])
+{
+    uint8_t b[16];
+    uint32_t i, k;
+    b[0] = 0x59;                                        /* Adata, M = 8, L = 2 */
+    memcpy(b + 1, nonce, 13);
+    b[14] = (uint8_t)(len >> 8); b[15] = (uint8_t)len;
+    zzp_aes_enc(a, b, x);
+    memset(b, 0, 16);                                   /* the AAD, with its length in front */
+    b[0] = (uint8_t)(an >> 8); b[1] = (uint8_t)an;
+    k = an < 14 ? an : 14;
+    memcpy(b + 2, aad, k);
+    for (i = 0; i < 16; i++) x[i] ^= b[i];
+    zzp_aes_enc(a, x, x);
+    for (; k < an; k += 16) {
+        uint32_t m = an - k < 16 ? an - k : 16;
+        memset(b, 0, 16);
+        memcpy(b, aad + k, m);
+        for (i = 0; i < 16; i++) x[i] ^= b[i];
+        zzp_aes_enc(a, x, x);
+    }
+    for (k = 0; k < len; k += 16) {
+        uint32_t m = len - k < 16 ? len - k : 16;
+        for (i = 0; i < m; i++) x[i] ^= pt[k + i];
+        zzp_aes_enc(a, x, x);
+    }
+}
+
+/* counter mode: block i of the key stream */
+static void ccm_ctr(const struct zzp_aes *a, const uint8_t nonce[13], uint32_t i, uint8_t s[16])
+{
+    uint8_t b[16];
+    b[0] = 0x01;
+    memcpy(b + 1, nonce, 13);
+    b[14] = (uint8_t)(i >> 8); b[15] = (uint8_t)i;
+    zzp_aes_enc(a, b, s);
+}
+
+void zzp_ccmp_encrypt(const uint8_t tk[16], const uint8_t *hdr, uint32_t hlen, uint64_t pn,
+                      const uint8_t *in, uint32_t len, uint8_t *out)
+{
+    struct zzp_aes a;
+    uint8_t nonce[13], aad[32], x[16], s[16];
+    uint32_t an = ccmp_setup(hdr, hlen, pn, nonce, aad), k, i;
+    zzp_aes_key(&a, tk);
+    ccm_mac(&a, nonce, aad, an, in, len, x);
+    for (k = 0; k < len; k += 16) {
+        uint32_t m = len - k < 16 ? len - k : 16;
+        ccm_ctr(&a, nonce, k / 16 + 1, s);
+        for (i = 0; i < m; i++) out[k + i] = (uint8_t)(in[k + i] ^ s[i]);
+    }
+    ccm_ctr(&a, nonce, 0, s);
+    for (i = 0; i < 8; i++) out[len + i] = (uint8_t)(x[i] ^ s[i]);
+    memset(&a, 0, sizeof(a));
+}
+
+int zzp_ccmp_decrypt(const uint8_t tk[16], const uint8_t *hdr, uint32_t hlen, uint64_t pn,
+                     const uint8_t *in, uint32_t len, uint8_t *out)
+{
+    struct zzp_aes a;
+    uint8_t nonce[13], aad[32], x[16], s[16];
+    uint32_t an, k, i, n;
+    int ok = 1;
+    if (len < 8) return 0;
+    n = len - 8;
+    an = ccmp_setup(hdr, hlen, pn, nonce, aad);
+    zzp_aes_key(&a, tk);
+    for (k = 0; k < n; k += 16) {
+        uint32_t m = n - k < 16 ? n - k : 16;
+        ccm_ctr(&a, nonce, k / 16 + 1, s);
+        for (i = 0; i < m; i++) out[k + i] = (uint8_t)(in[k + i] ^ s[i]);
+    }
+    ccm_mac(&a, nonce, aad, an, out, n, x);
+    ccm_ctr(&a, nonce, 0, s);
+    for (i = 0; i < 8; i++) if ((uint8_t)(x[i] ^ s[i]) != in[n + i]) ok = 0;
+    memset(&a, 0, sizeof(a));
+    if (!ok) memset(out, 0, n);
+    return ok;
+}
+
 /* ---- the supplicant ------------------------------------------------------------------ */
 
 static void put16be(uint8_t *p, uint32_t v) { p[0] = (uint8_t)(v >> 8); p[1] = (uint8_t)v; }

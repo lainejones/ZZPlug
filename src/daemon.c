@@ -27,6 +27,7 @@
 #include "joy.h"
 #include "daemon.h"
 #include "wifidrv.h"
+#include "wifidev.h"
 #include "zzpmsg.h"
 #include <stdarg.h>
 #include <dos/dostags.h>
@@ -1019,6 +1020,10 @@ static int stop_refused(char *why)
         sprintf(why, "%s: is mounted on a USB stick, and ZZPlug serves it", nm);
         return 1;
     }
+    if (wifidev_in_use()) {                     /* a network stack has zzwifi.device open */
+        strcpy(why, "a network stack uses zzwifi.device (take its WiFi interface down first)");
+        return 1;
+    }
     if (!joy_can_close()) {                     /* someone patched ReadJoyPort after us and calls our code */
         strcpy(why, "another program patched ReadJoyPort after ZZPlug");
         return 1;
@@ -1323,6 +1328,7 @@ int zzp_daemon(struct zzp_mailbox *mb, struct zzp_a314link *al, struct zzp_a314 
     tmask = 1UL << tport->mp_SigBit;
     if (mb) mb_irq_install(mb, FindTask(NULL), usbmask);
     device_ok = zzd_open();
+    if (!wifidev_open()) printf("ZZPlug: could not create %s\n", ZZW_NAME);
     if (!device_ok) printf("ZZPlug: could not create %s - USB sticks will not mount\n", ZZD_NAME);
     if (!joy_open()) printf("ZZPlug: no lowlevel.library - game pads will not work\n");
 
@@ -1341,7 +1347,7 @@ int zzp_daemon(struct zzp_mailbox *mb, struct zzp_a314link *al, struct zzp_a314 
     SendIO((struct IORequest *)treq);
     for (;;) {
         /* the ZZ9000's interrupt, a reply from the Pi, the tick, ZZPlugPrefs, the sticks */
-        sig = Wait(usbmask | (ULONG)a3mask | tmask | pubmask | zzd_sigmask() | SIGBREAKF_CTRL_C);
+        sig = Wait(usbmask | (ULONG)a3mask | tmask | pubmask | zzd_sigmask() | wifidev_sigmask() | SIGBREAKF_CTRL_C);
         if (sig & SIGBREAKF_CTRL_C) {
             char why[120];
             if (!stop_refused(why)) break;
@@ -1352,6 +1358,7 @@ int zzp_daemon(struct zzp_mailbox *mb, struct zzp_a314link *al, struct zzp_a314 
             quit |= answer(zm);
         if (quit) break;
         zzd_service();                          /* reads and writes for the sticks */
+        wifidev_service();                      /* frames to send over the WiFi */
         poll_endpoints();                       /* on the interrupt, and on every tick as a safety net */
         if (GetMsg(tport)) {
             for (i = 0; i < ND; i++)
@@ -1400,6 +1407,7 @@ out:
     if (a3_late) al_close(ALS);                 /* (opened here; one opened at START is the caller's) */
     joy_close();
     if (device_ok) zzd_close();
+    wifidev_close();
     if (timer_open) CloseDevice((struct IORequest *)treq);
     if (treq) DeleteIORequest((struct IORequest *)treq);
     if (tport) DeleteMsgPort(tport);

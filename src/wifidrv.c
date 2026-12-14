@@ -21,6 +21,7 @@
 #include <proto/dos.h>
 #include "wifi.h"
 #include "wifidrv.h"
+#include "wifidev.h"
 
 #define WIFI_MAX 2
 #define FW_DEFAULT "DEVS:ZZPlug/rtl8712u.bin"
@@ -82,6 +83,27 @@ static void nets_load(void)
     }
     memset(line, 0, sizeof(line));
     fclose(f);
+}
+
+/* ---- for zzwifi.device ---- */
+
+static void deliver(void *ctx, const uint8_t *eth, uint32_t len)
+{
+    (void)ctx;
+    wifidev_rx(eth, len);
+}
+
+int zzw_dev_mac(uint8_t mac[6])
+{
+    if (!NW || !W[0].mac_ok) return 0;
+    memcpy(mac, W[0].mac, 6);
+    return 1;
+}
+
+int zzw_dev_send(const uint8_t dst[6], uint16_t type, const uint8_t *data, uint32_t len)
+{
+    if (!NW || W[0].state != WIFI_RUNNING || W[0].link != LINK_UP) return XS_OFFLINE;
+    return zzp_wifi_send(&W[0], dst, type, data, len);
 }
 
 /* 20 bytes that differ every time: the clock, the beam, the scheduler's counters */
@@ -164,6 +186,7 @@ void zzw_after_scan(struct zzp_bus *b)
         if (!u->used || !u->ok || zzp_wifi_find(u) < 0) continue;
         if (!loaded) { fw = fw_load(&fwlen); loaded = 1; }
         zzp_wifi_init(&W[NW], b, i, fw, fwlen);
+        W[NW].deliver = deliver;
         NW++;
     }
     free(fw);
@@ -184,7 +207,7 @@ void zzw_tick(void)
         if (w->link != last_link[k]) { last_link[k] = w->link; link_ticks[k] = 0; }
         else link_ticks[k]++;
         busy = w->scanning || w->link == LINK_SCANNING || w->link == LINK_JOINING || w->link == LINK_KEYS;
-        if (busy || (w->link == LINK_UP && link_ticks[k] % TICKS_IDLE == 0))
+        if (busy || (w->link == LINK_UP && (wifidev_in_use() || link_ticks[k] % TICKS_IDLE == 0)))
             for (n = 0; n < POLLS_TICK; n++)
                 if (zzp_wifi_rx_poll(w, rxbuf) != XS_OK) break;
         if (w->scanning && ++scan_ticks[k] >= TICKS_SCAN) {
@@ -206,7 +229,8 @@ void zzw_tick(void)
         if (w->link == LINK_FAILED && w->link_why && strstr(w->link_why, "not found") && try_net[k] + 1 < nnets) {
             try_net[k]++;
             join_next(k);
-        } else if ((w->link == LINK_FAILED || w->link == LINK_DOWN) && nnets && link_ticks[k] >= TICKS_RETRY) {
+        } else if ((w->link == LINK_FAILED || w->link == LINK_DOWN) && nnets &&
+                   (link_ticks[k] >= TICKS_RETRY || (w->link_why && strstr(w->link_why, "no beacon") && link_ticks[k] >= 100))) {
             try_net[k] = 0;
             join_next(k);
         }
@@ -241,6 +265,19 @@ int zzw_msg(long arg, char *buf, unsigned long len)
             cat(buf, len, "\n");
         }
         return -1;
+    }
+    if (arg >= 0x01000000L || arg < 0) {        /* a test: an ARP probe for this IPv4 address over the WiFi */
+        static const uint8_t bc[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
+        uint8_t a[28];
+        ULONG ip = (ULONG)arg;
+        memset(a, 0, sizeof(a));
+        a[1] = 1; a[2] = 8; a[4] = 6; a[5] = 4; a[7] = 1;   /* Ethernet, IPv4, request */
+        memcpy(a + 8, w->mac, 6);                           /* sender: us, IP 0.0.0.0 (a probe) */
+        a[24] = (uint8_t)(ip >> 24); a[25] = (uint8_t)(ip >> 16); a[26] = (uint8_t)(ip >> 8); a[27] = (uint8_t)ip;
+        wifidev_note_out(bc, 0x0806, a, 28);
+        r = zzw_dev_send(bc, 0x0806, a, 28);
+        if (buf) { sprintf(line, "ARP probe sent: %s; the answer shows in ZZPlug LIST VERBOSE\n", zzp_status_name(r)); cat(buf, len, line); }
+        return r == XS_OK ? 0 : -1;
     }
     if (arg == 3) {                             /* ZZWiFi saved: read the networks again and join */
         nets_load();
@@ -362,6 +399,22 @@ void zzw_write(FILE *f)
                 fprintf(f, "    last join answer (%lu bytes, result %d):", (unsigned long)w->join_raw_len, w->join_res);
                 for (i = 0; i < w->join_raw_len && i < 40; i++) fprintf(f, " %02X", w->join_raw[i]);
                 fputc('\n', f);
+            }
+            if (w->link == LINK_UP || w->rx_data || w->tx_data) {
+                char dl[200];
+                fprintf(f, "    data: %lu frames in (%lu to us, %lu to all), %lu out, %lu dropped; CCMP packet number %lu\n", (unsigned long)w->rx_data,
+                        (unsigned long)w->rx_unicast, (unsigned long)w->rx_group,
+                        (unsigned long)w->tx_data, (unsigned long)w->rx_dropped, (unsigned long)w->tx_pn);
+                if (w->rx_dropped) {
+                    int i;
+                    fprintf(f, "    last dropped (%s, %lu bytes): fc %02X%02X, after the header:", w->drop_why == 2 ? "A-MSDU" : "no LLC/SNAP",
+                            (unsigned long)w->drop_len, w->drop_head[1], w->drop_head[0]);
+                    for (i = 2; i < 24; i++) fprintf(f, " %02X", w->drop_head[i]);
+                    fputc('\n', f);
+                }
+                wifidev_status(dl);
+                fprintf(f, "    %s\n", dl);
+                { int i; for (i = 0; wifidev_log(i, dl); i++) fprintf(f, "      %s\n", dl); }
             }
             if (w->rx_xfers || w->h2c_seq)
                 fprintf(f, "    %u commands sent; %lu reads in, %lu events (%lu lost), %lu frames, %lu bad; last scan: %d networks\n",
