@@ -12,7 +12,8 @@
  *   ZZPlug DUMP [SECS=n] [TO=file]  record a device ZZPlug does not know yet: its
  *                                descriptors and what it sends while you use it, in
  *                                one file to send with a bug report
- *   ZZPlug WIFI [SCAN]           the WiFi networks around (SCAN: look again first)
+ *   ZZPlug WIFI [SCAN|JOIN]      the WiFi networks around (SCAN: look again first;
+ *                                JOIN: join the saved networks again)
  *
  * While ZZPlug runs it owns the port, so LIST shows what it found instead
  * of scanning again.
@@ -152,6 +153,12 @@ static int wifi(int scan)
     int r = 0, i, rc = RETURN_OK;
     if (!reply || !buf) { printf("ZZPlug WIFI: out of memory\n"); rc = RETURN_FAIL; goto done; }
     if (!running()) { printf("ZZPlug is not running: start it first (ZZPlugPrefs, or ZZPlug START)\n"); rc = RETURN_WARN; goto done; }
+    if (scan == 2) {                            /* JOIN */
+        r = ask_daemon(ZZP_MSG_WIFI, 3, buf, 8192, NULL, reply);
+        if (r < 0) { fputs(buf, stdout); rc = RETURN_WARN; }
+        else printf("Joining the saved networks again: see ZZPlug WIFI in a few seconds.\n");
+        goto done;
+    }
     if (scan) {
         r = ask_daemon(ZZP_MSG_WIFI, 0, buf, 8192, NULL, reply);
         if (r < 0) { fputs(buf, stdout); rc = RETURN_WARN; goto done; }
@@ -250,13 +257,13 @@ done:
 
 int main(void)
 {
-    LONG args[13] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    LONG args[14] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
     struct RDArgs *rda;
     int n, verbose, quiet, start, stopit, have_mb, have_a3;
     const char * volatile keepver = ver;
 
     (void)keepver;
-    rda = ReadArgs((STRPTR)"LIST/S,VERBOSE/S,START/S,STOP/S,QUIET/S,DIAG/S,ALL/S,RESET/S,DUMP/S,SECS/K/N,TO/K,WIFI/S,SCAN/S", args, NULL);
+    rda = ReadArgs((STRPTR)"LIST/S,VERBOSE/S,START/S,STOP/S,QUIET/S,DIAG/S,ALL/S,RESET/S,DUMP/S,SECS/K/N,TO/K,WIFI/S,SCAN/S,JOIN/S", args, NULL);
     if (!rda) { PrintFault(IoErr(), (STRPTR)"ZZPlug"); return RETURN_FAIL; }
     if (args[8]) {
         char to[256];
@@ -266,8 +273,8 @@ int main(void)
         FreeArgs(rda);
         return dump(secs, to);
     }
-    if (args[11] || args[12]) {
-        int scan = args[12] != 0;
+    if (args[11] || args[12] || args[13]) {
+        int scan = args[12] ? 1 : args[13] ? 2 : 0;
         FreeArgs(rda);
         return wifi(scan);
     }

@@ -151,3 +151,338 @@ int zzp_wpa_pmk(const char *pass, const uint8_t *ssid, int ssidlen, uint8_t pmk[
     memset(&h, 0, sizeof(h)); memset(u, 0, sizeof(u)); memset(t, 0, sizeof(t));
     return 1;
 }
+
+/* ---- the 802.11 PRF ------------------------------------------------------------- */
+
+void zzp_prf(const uint8_t *key, uint32_t klen, const char *label, const uint8_t *data, uint32_t dlen,
+             uint8_t *out, uint32_t len)
+{
+    struct hmac h;
+    uint8_t msg[160], d[20];
+    uint32_t ll = (uint32_t)strlen(label), n = 0;
+    uint8_t i = 0;
+    if (ll + 1 + dlen + 1 > sizeof(msg)) return;
+    hmac_key(&h, key, klen);
+    memcpy(msg, label, ll);
+    msg[ll] = 0;
+    memcpy(msg + ll + 1, data, dlen);
+    while (n < len) {
+        uint32_t k = len - n > 20 ? 20 : len - n;
+        msg[ll + 1 + dlen] = i++;
+        hmac_run(&h, msg, ll + 1 + dlen + 1, d);
+        memcpy(out + n, d, k);
+        n += k;
+    }
+    memset(&h, 0, sizeof(h)); memset(msg, 0, sizeof(msg)); memset(d, 0, sizeof(d));
+}
+
+/* ---- AES-128 (FIPS 197): plain and small, tables made at first use --------------- */
+
+static uint8_t sbox[256], isbox[256];
+static int aes_ready;
+
+static uint8_t xt(uint8_t x) { return (uint8_t)((x << 1) ^ ((x & 0x80) ? 0x1b : 0)); }
+static uint8_t gmul(uint8_t a, uint8_t b)
+{
+    uint8_t p = 0;
+    while (b) { if (b & 1) p ^= a; a = xt(a); b >>= 1; }
+    return p;
+}
+
+static void aes_tables(void)
+{
+    int i;
+    uint8_t inv[256];
+    /* the multiplicative inverse in GF(2^8), then the affine map */
+    inv[0] = 0;
+    for (i = 1; i < 256; i++) {
+        int j;
+        for (j = 1; j < 256; j++) if (gmul((uint8_t)i, (uint8_t)j) == 1) break;
+        inv[i] = (uint8_t)j;
+    }
+    for (i = 0; i < 256; i++) {
+        uint8_t x = inv[i], s = x;
+        int k;
+        for (k = 1; k <= 4; k++) s ^= (uint8_t)((x << k) | (x >> (8 - k)));
+        s ^= 0x63;
+        sbox[i] = s;
+        isbox[s] = (uint8_t)i;
+    }
+    aes_ready = 1;
+}
+
+void zzp_aes_key(struct zzp_aes *a, const uint8_t key[16])
+{
+    uint8_t rc = 1;
+    int i;
+    if (!aes_ready) aes_tables();
+    for (i = 0; i < 4; i++)
+        a->ek[i] = ((uint32_t)key[i * 4] << 24) | ((uint32_t)key[i * 4 + 1] << 16) | ((uint32_t)key[i * 4 + 2] << 8) | key[i * 4 + 3];
+    for (i = 4; i < 44; i++) {
+        uint32_t t = a->ek[i - 1];
+        if (i % 4 == 0) {
+            t = ((uint32_t)sbox[(t >> 16) & 0xff] << 24) | ((uint32_t)sbox[(t >> 8) & 0xff] << 16) |
+                ((uint32_t)sbox[t & 0xff] << 8) | sbox[t >> 24];
+            t ^= (uint32_t)rc << 24;
+            rc = xt(rc);
+        }
+        a->ek[i] = a->ek[i - 4] ^ t;
+    }
+    for (i = 0; i < 44; i++) a->dk[i] = a->ek[i];   /* the plain inverse cipher uses the same keys */
+}
+
+static void add_key(uint8_t s[16], const uint32_t *k)
+{
+    int i;
+    for (i = 0; i < 4; i++) {
+        s[i * 4] ^= (uint8_t)(k[i] >> 24); s[i * 4 + 1] ^= (uint8_t)(k[i] >> 16);
+        s[i * 4 + 2] ^= (uint8_t)(k[i] >> 8); s[i * 4 + 3] ^= (uint8_t)k[i];
+    }
+}
+
+void zzp_aes_enc(const struct zzp_aes *a, const uint8_t in[16], uint8_t out[16])
+{
+    uint8_t s[16], t[16];
+    int r, i, c;
+    memcpy(s, in, 16);
+    add_key(s, a->ek);
+    for (r = 1; r <= 10; r++) {
+        for (i = 0; i < 16; i++) t[i] = sbox[s[(i + 4 * (i % 4)) % 16]];     /* SubBytes + ShiftRows */
+        if (r < 10)
+            for (c = 0; c < 4; c++) {                                       /* MixColumns */
+                uint8_t *p = t + c * 4, a0 = p[0], a1 = p[1], a2 = p[2], a3 = p[3];
+                p[0] = (uint8_t)(xt(a0) ^ xt(a1) ^ a1 ^ a2 ^ a3);
+                p[1] = (uint8_t)(a0 ^ xt(a1) ^ xt(a2) ^ a2 ^ a3);
+                p[2] = (uint8_t)(a0 ^ a1 ^ xt(a2) ^ xt(a3) ^ a3);
+                p[3] = (uint8_t)(xt(a0) ^ a0 ^ a1 ^ a2 ^ xt(a3));
+            }
+        memcpy(s, t, 16);
+        add_key(s, a->ek + r * 4);
+    }
+    memcpy(out, s, 16);
+}
+
+void zzp_aes_dec(const struct zzp_aes *a, const uint8_t in[16], uint8_t out[16])
+{
+    uint8_t s[16], t[16];
+    int r, i, c;
+    memcpy(s, in, 16);
+    add_key(s, a->dk + 40);
+    for (r = 9; r >= 0; r--) {
+        for (i = 0; i < 16; i++) t[(i + 4 * (i % 4)) % 16] = isbox[s[i]];  /* InvShiftRows + InvSubBytes */
+        memcpy(s, t, 16);
+        add_key(s, a->dk + r * 4);
+        if (r > 0)
+            for (c = 0; c < 4; c++) {                                       /* InvMixColumns */
+                uint8_t *p = s + c * 4, a0 = p[0], a1 = p[1], a2 = p[2], a3 = p[3];
+                p[0] = (uint8_t)(gmul(a0, 14) ^ gmul(a1, 11) ^ gmul(a2, 13) ^ gmul(a3, 9));
+                p[1] = (uint8_t)(gmul(a0, 9) ^ gmul(a1, 14) ^ gmul(a2, 11) ^ gmul(a3, 13));
+                p[2] = (uint8_t)(gmul(a0, 13) ^ gmul(a1, 9) ^ gmul(a2, 14) ^ gmul(a3, 11));
+                p[3] = (uint8_t)(gmul(a0, 11) ^ gmul(a1, 13) ^ gmul(a2, 9) ^ gmul(a3, 14));
+            }
+    }
+    memcpy(out, s, 16);
+}
+
+/* ---- RFC 3394 key wrap ------------------------------------------------------------ */
+
+void zzp_aes_wrap(const uint8_t kek[16], const uint8_t *in, uint32_t n, uint8_t *out)
+{
+    struct zzp_aes a;
+    uint8_t b[16], *r = out + 8;
+    uint32_t blocks = n / 8, i, j, t;
+    zzp_aes_key(&a, kek);
+    memset(out, 0xA6, 8);
+    memcpy(r, in, n);
+    for (j = 0; j < 6; j++)
+        for (i = 0; i < blocks; i++) {
+            memcpy(b, out, 8);
+            memcpy(b + 8, r + i * 8, 8);
+            zzp_aes_enc(&a, b, b);
+            t = blocks * j + i + 1;
+            memcpy(out, b, 8);
+            out[7] ^= (uint8_t)t; out[6] ^= (uint8_t)(t >> 8); out[5] ^= (uint8_t)(t >> 16); out[4] ^= (uint8_t)(t >> 24);
+            memcpy(r + i * 8, b + 8, 8);
+        }
+    memset(&a, 0, sizeof(a));
+}
+
+int zzp_aes_unwrap(const uint8_t kek[16], const uint8_t *in, uint32_t n, uint8_t *out)
+{
+    struct zzp_aes a;
+    uint8_t b[16], A[8];
+    uint32_t blocks, i, t;
+    int j, k, ok = 1;
+    if (n < 24 || n % 8) return 0;
+    blocks = n / 8 - 1;
+    zzp_aes_key(&a, kek);
+    memcpy(A, in, 8);
+    memcpy(out, in + 8, n - 8);
+    for (j = 5; j >= 0; j--)
+        for (i = blocks; i >= 1; i--) {
+            t = blocks * (uint32_t)j + i;
+            memcpy(b, A, 8);
+            b[7] ^= (uint8_t)t; b[6] ^= (uint8_t)(t >> 8); b[5] ^= (uint8_t)(t >> 16); b[4] ^= (uint8_t)(t >> 24);
+            memcpy(b + 8, out + (i - 1) * 8, 8);
+            zzp_aes_dec(&a, b, b);
+            memcpy(A, b, 8);
+            memcpy(out + (i - 1) * 8, b + 8, 8);
+        }
+    for (k = 0; k < 8; k++) if (A[k] != 0xA6) ok = 0;
+    memset(&a, 0, sizeof(a)); memset(b, 0, sizeof(b));
+    if (!ok) memset(out, 0, n - 8);
+    return ok;
+}
+
+/* ---- the supplicant ------------------------------------------------------------------ */
+
+static void put16be(uint8_t *p, uint32_t v) { p[0] = (uint8_t)(v >> 8); p[1] = (uint8_t)v; }
+static uint32_t get16be(const uint8_t *p) { return ((uint32_t)p[0] << 8) | p[1]; }
+
+void zzp_wpa_start(struct zzp_wpa *s, const uint8_t pmk[32], const uint8_t aa[6], const uint8_t spa[6],
+                   const uint8_t *rsn_ie, int rsn_len, const uint8_t seed[20])
+{
+    struct zzp_sha1 c;
+    uint8_t d[20];
+    memset(s, 0, sizeof(*s));
+    memcpy(s->pmk, pmk, 32);
+    memcpy(s->aa, aa, 6);
+    memcpy(s->spa, spa, 6);
+    if (rsn_len > (int)sizeof(s->rsn_ie)) rsn_len = (int)sizeof(s->rsn_ie);
+    memcpy(s->rsn_ie, rsn_ie, (size_t)rsn_len);
+    s->rsn_len = rsn_len;
+    s->group_cipher = rsn_len >= 8 ? rsn_ie[7] : 4;
+    /* the SNonce: the caller's randomness, stretched (PRF with the PMK, so it
+     * differs per network even with a poor seed) */
+    zzp_sha1_init(&c); zzp_sha1_add(&c, seed, 20); zzp_sha1_add(&c, spa, 6); zzp_sha1_done(&c, d);
+    zzp_prf(pmk, 32, "Init Counter", d, 20, s->snonce, 32);
+    memset(d, 0, sizeof(d));
+}
+
+static void derive_ptk(struct zzp_wpa *s)
+{
+    uint8_t data[76];
+    int a_first = memcmp(s->aa, s->spa, 6) < 0, n_first = memcmp(s->anonce, s->snonce, 32) < 0;
+    memcpy(data, a_first ? s->aa : s->spa, 6);
+    memcpy(data + 6, a_first ? s->spa : s->aa, 6);
+    memcpy(data + 12, n_first ? s->anonce : s->snonce, 32);
+    memcpy(data + 44, n_first ? s->snonce : s->anonce, 32);
+    zzp_prf(s->pmk, 32, "Pairwise key expansion", data, 76, s->ptk, 48);
+    s->have_ptk = 1;
+}
+
+/* the MIC over a whole EAPOL frame whose MIC field (body offset 77) is zero */
+static void eapol_mic(const uint8_t kck[16], const uint8_t *frame, uint32_t len, uint8_t mic[16])
+{
+    uint8_t d[20];
+    zzp_hmac_sha1(kck, 16, frame, len, d);
+    memcpy(mic, d, 16);
+}
+
+static int mic_ok(const uint8_t kck[16], const uint8_t *frame, uint32_t len)
+{
+    uint8_t copy[600], mic[16];
+    if (len > sizeof(copy)) return 0;
+    memcpy(copy, frame, len);
+    memset(copy + 4 + 77, 0, 16);
+    eapol_mic(kck, copy, len, mic);
+    return !memcmp(mic, frame + 4 + 77, 16);
+}
+
+/* an EAPOL-Key reply: header, descriptor, key data; MIC filled in */
+static int reply(struct zzp_wpa *s, uint32_t info, const uint8_t *nonce, const uint8_t *data, uint32_t dlen,
+                 uint8_t *out, uint32_t outmax)
+{
+    uint32_t body = EAPOL_KEY_LEN + dlen;
+    if (4 + body > outmax) return 0;
+    memset(out, 0, 4 + body);
+    out[0] = 2;                                 /* 802.1X-2004 */
+    out[1] = 3;                                 /* EAPOL-Key */
+    put16be(out + 2, body);
+    out[4] = 2;                                 /* descriptor type: RSN */
+    put16be(out + 5, info);
+    put16be(out + 7, 0);                        /* key length */
+    memcpy(out + 9, s->replay, 8);
+    if (nonce) memcpy(out + 17, nonce, 32);
+    put16be(out + 4 + 93, dlen);
+    if (dlen) memcpy(out + 4 + 95, data, dlen);
+    eapol_mic(s->ptk, out, 4 + body, out + 4 + 77);
+    return (int)(4 + body);
+}
+
+/* the GTK KDE in decrypted key data: dd len 00-0F-AC 01 [id] [0] GTK */
+static int find_gtk(struct zzp_wpa *s, const uint8_t *p, uint32_t n)
+{
+    while (n >= 2) {
+        uint32_t l = p[1];
+        if (p[0] == 0xdd && l == 0 && n >= 2) break;        /* padding */
+        if (l + 2 > n) break;
+        if (p[0] == 0xdd && l >= 6 + 5 && p[2] == 0x00 && p[3] == 0x0F && p[4] == 0xAC && p[5] == 1) {
+            uint32_t gl = l - 6;
+            if (gl > sizeof(s->gtk)) return 0;
+            s->gtk_id = p[6] & 3;
+            memcpy(s->gtk, p + 8, gl);
+            s->gtk_len = (int)gl;
+            return 1;
+        }
+        p += l + 2; n -= l + 2;
+    }
+    return 0;
+}
+
+int zzp_wpa_rx(struct zzp_wpa *s, const uint8_t *e, uint32_t len, uint8_t *out, uint32_t outmax)
+{
+    uint32_t body, info, dlen;
+    const uint8_t *k;
+    uint8_t plain[256];
+    s->frames++;
+    if (len < 4 || e[1] != 3) return 0;                 /* not an EAPOL-Key frame */
+    body = get16be(e + 2);
+    if (body < EAPOL_KEY_LEN || 4 + body > len) { s->why = "a short EAPOL-Key frame"; return 0; }
+    k = e + 4;
+    if (k[0] != 2) { s->why = "not an RSN key descriptor"; return 0; }
+    info = get16be(k + 1);
+    dlen = get16be(k + 93);
+    if (95 + dlen > body) { s->why = "the key data runs past the frame"; return 0; }
+    if ((info & 7) != 2) { s->why = "the AP uses a key descriptor version other than 2"; s->state = WPA_FAILED; return 0; }
+    if (!(info & KI_ACK)) return 0;                     /* not from an authenticator */
+    if (s->have_replay && memcmp(k + 5, s->replay, 8) <= 0) { s->replays++; return 0; }
+
+    if ((info & KI_PAIRWISE) && !(info & KI_MIC)) {     /* message 1 */
+        uint8_t m2[600];
+        int n;
+        memcpy(s->anonce, k + 13, 32);
+        derive_ptk(s);
+        memcpy(s->replay, k + 5, 8);
+        s->have_replay = 1;
+        n = reply(s, KI_VER_AES | KI_PAIRWISE | KI_MIC, s->snonce, s->rsn_ie, (uint32_t)s->rsn_len, m2, sizeof(m2));
+        if (n <= 0 || (uint32_t)n > outmax) return 0;
+        memcpy(out, m2, (size_t)n);
+        s->state = WPA_GOT_M1;
+        return n;
+    }
+    if (!s->have_ptk) return 0;
+    if (!(info & KI_MIC) || !mic_ok(s->ptk, e, 4 + body)) { s->bad_mic++; s->why = "a key message with a wrong MIC (wrong passphrase?)"; return 0; }
+    memcpy(s->replay, k + 5, 8);
+    s->have_replay = 1;
+
+    if (info & KI_PAIRWISE) {                           /* message 3 */
+        if (memcmp(k + 13, s->anonce, 32)) { s->why = "message 3 has another ANonce"; return 0; }
+        if (!(info & KI_ENCDATA) || dlen < 24 || dlen > sizeof(plain) + 8 ||
+            !zzp_aes_unwrap(s->ptk + 16, k + 95, dlen, plain)) {
+            s->why = "message 3's key data could not be unwrapped"; s->state = WPA_FAILED; return 0;
+        }
+        if (!find_gtk(s, plain, dlen - 8)) { s->why = "message 3 has no group key"; s->state = WPA_FAILED; memset(plain, 0, sizeof(plain)); return 0; }
+        memset(plain, 0, sizeof(plain));
+        s->state = WPA_DONE;
+        return reply(s, KI_VER_AES | KI_PAIRWISE | KI_MIC | KI_SECURE, NULL, NULL, 0, out, outmax);
+    }
+    /* group key message 1 */
+    if (!(info & KI_ENCDATA) || dlen < 24 || dlen > sizeof(plain) + 8 || !zzp_aes_unwrap(s->ptk + 16, k + 95, dlen, plain)) {
+        s->why = "a group key message that could not be unwrapped"; return 0;
+    }
+    if (!find_gtk(s, plain, dlen - 8)) { s->why = "a group key message without a key"; memset(plain, 0, sizeof(plain)); return 0; }
+    memset(plain, 0, sizeof(plain));
+    s->state = WPA_REKEYED;
+    return reply(s, KI_VER_AES | KI_MIC | KI_SECURE, NULL, NULL, 0, out, outmax);
+}

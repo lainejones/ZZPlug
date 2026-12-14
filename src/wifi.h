@@ -12,6 +12,7 @@
 #define ZZP_WIFI_H
 #include <stdint.h>
 #include "core.h"
+#include "wpa.h"
 
 /* registers (the chip's own 32-bit addresses; USB reaches the low 16 bits) */
 #define R8712_SYSCFG      0x10250000UL
@@ -52,9 +53,27 @@
 #define R8712_FWPIECE 49152     /* the most one TX descriptor carries */
 
 /* firmware commands (H2C) and events (C2H) used so far */
+#define H2C_JOINBSS    14
+#define H2C_DISCONNECT 15
+#define H2C_SETOPMODE  17
 #define H2C_SITESURVEY 18
+#define H2C_SETAUTH    19
+#define H2C_SETKEY     20
+#define H2C_SETSTAKEY  21
 #define C2H_SURVEY      8
 #define C2H_SURVEYDONE  9
+#define C2H_JOINBSS    10
+#define C2H_DELSTA     12
+
+/* the link (zzp_wifi.link) */
+#define LINK_DOWN     0
+#define LINK_SCANNING 1         /* looking for the network to join */
+#define LINK_JOINING  2         /* JoinBss sent */
+#define LINK_KEYS     3         /* associated; the WPA2 handshake runs */
+#define LINK_UP       4         /* joined (open), or keys installed */
+#define LINK_FAILED   5         /* see link_why */
+
+#define WIFI_RAWMAX   900       /* a survey record: 116 bytes + its elements */
 
 #define WIFI_RXBUF   9216       /* one bulk IN read: r8712u's 9100, in whole packets */
 #define WIFI_MAXBSS  40
@@ -106,6 +125,29 @@ struct zzp_wifi {
     int nbss;
     struct zzp_bss bss[WIFI_MAXBSS];
     uint32_t rx_xfers, rx_events, rx_frames, rx_bad, events_lost;
+    /* joining */
+    int link;                   /* LINK_* */
+    const char *link_why;       /* a failure, in plain words */
+    char want_ssid[33];
+    uint8_t want_pmk[32];
+    int want_open;
+    uint8_t seed[20];
+    uint8_t target[WIFI_RAWMAX];    /* the survey record of the network to join (strongest) */
+    uint32_t target_len;
+    int target_signal;
+    uint8_t bssid[6], channel;
+    uint8_t qos;                /* the AP does 802.11n: WMM and HT asked for, QoS data frames */
+    int join_res;
+    uint8_t join_raw[48];       /* the start of the last join answer (for LIST VERBOSE) */
+    uint32_t join_raw_len;
+    uint8_t join_due;           /* the scan found the network: join on the next zzp_wifi_join_due() */
+    /* the last events other than survey results, and the firmware's own messages */
+    uint8_t evlog[16];          /* codes, oldest first */
+    int nevlog;
+    char fwmsg[4][64];          /* its debug text (event 19), newest last */
+    int nfwmsg;
+    struct zzp_wpa wpa;
+    uint32_t tx_frames, eapol_in, eapol_out, joins;
 };
 
 int  zzp_wifi_find(const struct zzp_dev *d);    /* a known RTL8712-family adapter: its interface index, -1 none */
@@ -125,6 +167,17 @@ int  zzp_wifi_scan_start(struct zzp_wifi *w);
 int  zzp_wifi_rx_poll(struct zzp_wifi *w, uint8_t *buf);
 /* take one received transfer apart (exported for the tests) */
 void zzp_wifi_rx(struct zzp_wifi *w, const uint8_t *buf, uint32_t len);
+/* join the network ssid: pmk = its WPA2 key, NULL for an open network;
+ * seed = 20 bytes of randomness (the SNonce). Scans first when the last scan
+ * did not see it. Progress is in w->link. */
+int  zzp_wifi_connect(struct zzp_wifi *w, const char *ssid, const uint8_t *pmk, const uint8_t seed[20]);
+int  zzp_wifi_disconnect(struct zzp_wifi *w);
+/* after a scan for a join: send the join now (call it a little after the scan ends) */
+void zzp_wifi_join_due(struct zzp_wifi *w);
+/* send one Ethernet-style frame (the chip adds the 802.11 parts): dst, type,
+ * payload. Used for EAPOL; data frames follow with zzwifi.device. */
+int  zzp_wifi_send(struct zzp_wifi *w, const uint8_t dst[6], uint16_t ethertype, const uint8_t *data, uint32_t len);
+const char *zzp_wifi_link_name(int link);
 /* "WPA2-PSK", "WPA2/WPA3", "open", ... */
 void zzp_wifi_sec_text(uint8_t sec, char *out);
 

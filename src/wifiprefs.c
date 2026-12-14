@@ -7,6 +7,7 @@
  *  - pick one (or type a hidden network's name), type its passphrase (shown
  *    as stars), Save (ENV: and ENVARC:) or Use (ENV: only); Forget drops it
  *  - opens with what is saved: those networks are marked "saved"
+ *  - Save and Use tell the running ZZPlug, which joins the network at once
  *
  * The passphrase is never stored: ZZWiFi works out the WPA2 key from it
  * (PBKDF2, wpa.c) and keeps only that, in ENV:ZZPlug.wifi, a line per
@@ -222,7 +223,7 @@ static void read_scan(void)
         if (!strncmp(p, "adapter\t", 8)) {
             char *n = p + 8, *mac = strchr(n, '\t'), *st;
             if (mac) { *mac++ = 0; st = strchr(mac, '\t'); if (st) *st++ = 0; else st = "";
-                       sprintf(adaptertext, "%.30s, %.17s", n, mac); }
+                       sprintf(adaptertext, "%.22s: %.40s", n, st); }
         } else if (nscan < MAXSCAN) {
             struct seen *s = &scan[nscan];
             char *t1 = strchr(p, '\t'), *t2, *t3, *t4;
@@ -488,7 +489,10 @@ int main(void)
             case IDCMP_GADGETUP:
                 if (gad->GadgetID == AMG_ID_CANCEL) { done = 1; result = AMG_CANCEL; }
                 else if (gad->GadgetID == AMG_ID_SAVE || gad->GadgetID == AMG_ID_USE) {
-                    if (apply(gad->GadgetID == AMG_ID_SAVE)) { done = 1; result = gad->GadgetID == AMG_ID_SAVE ? AMG_SAVE : AMG_USE; }
+                    if (apply(gad->GadgetID == AMG_ID_SAVE)) {
+                        done = 1; result = gad->GadgetID == AMG_ID_SAVE ? AMG_SAVE : AMG_USE;
+                        ask(3);                 /* ZZPlug: read the networks again and join */
+                    }
                     else clear_pass();
                 } else on_gadget(gad->GadgetID, code);
                 break;

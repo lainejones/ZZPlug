@@ -8,6 +8,15 @@ firmware 11EC running, with 0 failed transfers. Code: `src/wifi.c` (portable),
 Known: every bus rescan (any plug or unplug) powers the adapter up and sends
 the firmware again; how long that holds the mouse has not been measured.
 
+**Joining (milestone 4 before 3), 2026-12-14: works.** With the key saved in
+ZZWiFi, ZZPlug joined Laine's WPA2/WPA3 home network on the A4000 by itself
+after a reboot: WPA2-PSK, CCMP, association id 28, the 4-way handshake done
+by ZZPlug (wpa.c), keys in the chip; still joined minutes later. Two things
+mattered: the join is sent half a second after the scan ends (sent at once,
+the firmware answers -3), and the join record carries WMM and HT elements
+as r8712u's does. The firmware's own debug messages (event 19) are kept for
+LIST VERBOSE. Next: zzwifi.device (data frames, CCMP headers on transmit).
+
 **Milestone 2 (scan), 2026-12-14: done.** On the A4000 one scan found 27
 networks (channels 1-11, WPA2-PSK, WPA2/WPA3, Enterprise, open, hidden), 0
 events lost; ZZWiFi there showed the list, Scan refreshed it, picking a line

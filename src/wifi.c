@@ -577,10 +577,19 @@ static void survey(struct zzp_wifi *w, const uint8_t *p, uint32_t n)
         }
     }
     if (le32(p + 48) && !(b.sec & (WSEC_WPA | WSEC_WPA2))) b.sec |= WSEC_WEP;
+    if (w->want_ssid[0] && b.ssid[0] && !strcmp(b.ssid, w->want_ssid) && n <= WIFI_RAWMAX &&
+        (!w->target_len || b.signal >= w->target_signal)) {
+        memcpy(w->target, p, n);                /* the network to join: its strongest access point */
+        w->target_len = n;
+        w->target_signal = b.signal;
+    }
     for (k = 0; k < w->nbss; k++)
         if (!memcmp(w->bss[k].bssid, b.bssid, 6)) { w->bss[k] = b; return; }   /* seen again: the newer one */
     if (w->nbss < WIFI_MAXBSS) w->bss[w->nbss++] = b;
 }
+
+static void join_now(struct zzp_wifi *w);
+static void join_event(struct zzp_wifi *w, const uint8_t *p, uint32_t n);
 
 static void events(struct zzp_wifi *w, const uint8_t *p, uint32_t n)
 {
@@ -597,12 +606,38 @@ static void events(struct zzp_wifi *w, const uint8_t *p, uint32_t n)
         w->evt_seq = (uint8_t)((seq + 1) & 0x7f);
         w->rx_events++;
         if (code == C2H_SURVEY && w->scanning) survey(w, p + 8, len);
-        if (code == C2H_SURVEYDONE && w->scanning) { w->scanning = 0; w->scan_done = 1; w->step = "firmware running"; }
+        if (code == C2H_SURVEYDONE && w->scanning) {
+            w->scanning = 0; w->scan_done = 1; w->step = "firmware running";
+            if (w->link == LINK_SCANNING) w->join_due = 1;  /* joined a moment later: the firmware is still busy */
+        }
+        if (code != C2H_SURVEY) {
+            if (w->nevlog == (int)sizeof(w->evlog)) { memmove(w->evlog, w->evlog + 1, sizeof(w->evlog) - 1); w->nevlog--; }
+            w->evlog[w->nevlog++] = code;
+        }
+        if (code == 19 && len) {                /* the firmware's debug text */
+            uint32_t i, k = len < 63 ? len : 63;
+            if (w->nfwmsg == 4) { memmove(w->fwmsg[0], w->fwmsg[1], sizeof(w->fwmsg[0]) * 3); w->nfwmsg--; }
+            for (i = 0; i < k; i++) {
+                uint8_t c = p[8 + i];
+                if (!c) break;
+                w->fwmsg[w->nfwmsg][i] = (char)(c >= 32 && c < 127 ? c : '.');
+            }
+            w->fwmsg[w->nfwmsg][i] = 0;
+            w->nfwmsg++;
+        }
+        if (code == C2H_JOINBSS) join_event(w, p + 8, len);
+        if (code == C2H_DELSTA && len >= 6 && w->link >= LINK_JOINING && w->link != LINK_FAILED && !memcmp(p + 8, w->bssid, 6)) {
+            w->link_why = w->link == LINK_KEYS ? "the network dropped us during the key exchange: is the passphrase right?"
+                                               : "the network dropped the connection";
+            w->link = w->link == LINK_KEYS ? LINK_FAILED : LINK_DOWN;
+        }
         if (!(h & 0x80000000UL)) return;
         p += len + 8;
         n -= len + 8;
     }
 }
+
+static void rx_frame(struct zzp_wifi *w, const uint8_t *f, uint32_t n);
 
 void zzp_wifi_rx(struct zzp_wifi *w, const uint8_t *buf, uint32_t len)
 {
@@ -616,7 +651,8 @@ void zzp_wifi_rx(struct zzp_wifi *w, const uint8_t *buf, uint32_t len)
             return;
         }
         if (!plen) return;
-        w->rx_frames++;                         /* a received frame: not used yet */
+        w->rx_frames++;
+        if (off + 24 + info + plen <= len) rx_frame(w, buf + off + 24 + info, plen);
         step = (plen + info + 24 + 127) & ~127UL;
         off += step;
     }
@@ -635,6 +671,245 @@ void zzp_wifi_sec_text(uint8_t sec, char *out)
     if ((sec & WSEC_8021X) && !(sec & (WSEC_PSK | WSEC_SAE))) strcat(out, "-Enterprise");
     else if ((sec & WSEC_PSK) && !(sec & WSEC_SAE)) strcat(out, "-PSK");
     if ((sec & WSEC_TKIP) && !(sec & WSEC_CCMP)) strcat(out, " (TKIP only)");
+}
+
+
+/* ---- joining ---------------------------------------------------------------------- */
+
+const char *zzp_wifi_link_name(int link)
+{
+    static const char *const nm[] = { "not joined", "looking for the network", "joining", "joined, exchanging keys",
+                                      "joined", "could not join" };
+    return link >= 0 && link <= LINK_FAILED ? nm[link] : "?";
+}
+
+/* the AP's RSN element in a survey record (NULL = none) */
+static const uint8_t *target_rsn(struct zzp_wifi *w)
+{
+    uint32_t ielen = le32(w->target + 112), left;
+    const uint8_t *e;
+    if (ielen > w->target_len - 116) ielen = w->target_len - 116;
+    if (ielen < 12) return NULL;
+    e = w->target + 116 + 12;
+    left = ielen - 12;
+    while (left >= 2 && (uint32_t)e[1] + 2 <= left) {
+        if (e[0] == 48 && e[1] >= 2) return e;
+        left -= (uint32_t)e[1] + 2;
+        e += e[1] + 2;
+    }
+    return NULL;
+}
+
+/* an element of the target's survey record (NULL = none) */
+static const uint8_t *target_ie(struct zzp_wifi *w, uint8_t id)
+{
+    uint32_t ielen = le32(w->target + 112), left;
+    const uint8_t *e;
+    if (ielen > w->target_len - 116) ielen = w->target_len - 116;
+    if (ielen < 12) return NULL;
+    e = w->target + 116 + 12;
+    left = ielen - 12;
+    while (left >= 2 && (uint32_t)e[1] + 2 <= left) {
+        if (e[0] == id) return e;
+        left -= (uint32_t)e[1] + 2;
+        e += e[1] + 2;
+    }
+    return NULL;
+}
+
+static void fail(struct zzp_wifi *w, const char *why)
+{
+    w->link = LINK_FAILED;
+    w->link_why = why;
+}
+
+static void join_now(struct zzp_wifi *w)
+{
+    uint8_t p[WIFI_RAWMAX], mode[4], auth[4], rsn[22];
+    const uint8_t *ap = NULL;
+    uint32_t plen;
+    int wpa;
+    if (!w->target_len) { fail(w, "the network was not found (out of range, or its name is wrong)"); return; }
+    memcpy(w->bssid, w->target + 4, 6);
+    w->channel = (uint8_t)le32(w->target + 72);
+    wpa = !w->want_open;
+    if (wpa) {
+        uint8_t sec;
+        ap = target_rsn(w);
+        if (!ap) { fail(w, le32(w->target + 48) ? "the network uses WEP or WPA1, which ZZPlug does not join" : "the network is open: forget its key in ZZWiFi"); return; }
+        sec = suites(ap + 4, ap[1] - 2, (const uint8_t *)"\x00\x0F\xAC");
+        if (!(sec & WSEC_PSK)) { fail(w, (sec & WSEC_SAE) ? "the network is WPA3-only, which ZZPlug does not join yet" : "the network is WPA2-Enterprise, which ZZPlug does not join"); return; }
+        if (!(sec & WSEC_CCMP)) { fail(w, "the network offers only TKIP, which ZZPlug does not use"); return; }
+        /* our RSN element: version 1, the AP's group cipher, CCMP, PSK, no capabilities */
+        memcpy(rsn, "\x30\x14\x01\x00\x00\x0F\xAC\x04\x01\x00\x00\x0F\xAC\x04\x01\x00\x00\x0F\xAC\x02\x00\x00", 22);
+        if (ap[1] >= 6) rsn[7] = ap[7];
+    } else if (target_rsn(w) || le32(w->target + 48)) {
+        fail(w, "the network needs a passphrase: set it in ZZWiFi"); return;
+    }
+    /* the survey record with its elements replaced by the fixed 12 bytes and ours */
+    memcpy(p, w->target, 116 + 12);
+    plen = 116 + 12;
+    if (wpa) { memcpy(p + plen, rsn, 22); plen += 22; }
+    /* an 802.11n AP: WMM and HT capabilities, as r8712u's restructure_ht_ie
+     * adds them (the firmware completes the HT element) */
+    w->qos = target_ie(w, 45) != NULL;
+    if (w->qos) {
+        static const uint8_t wmm[9] = { 221, 7, 0x00, 0x50, 0xF2, 0x02, 0x00, 0x01, 0x00 };
+        uint8_t ht[28];
+        memcpy(p + plen, wmm, 9); plen += 9;
+        memset(ht, 0, sizeof(ht));
+        ht[0] = 45; ht[1] = 26;
+        ht[2] = 0xE2; ht[3] = 0x18;            /* 20/40, short GI 20 and 40, TX STBC, 7935-byte A-MSDU, DSSS/CCK in 40 */
+        ht[4] = 0x03;                          /* A-MPDU factor 3, density 0 */
+        memcpy(p + plen, ht, 28); plen += 28;
+    }
+    wr8(w, 0x102500D9, 1);                      /* r8712_joinbss_reset: no USB RX aggregation */
+    put32(p, plen);                             /* Length */
+    put32(p + 112, plen - 116);                 /* IELength */
+    memset(mode, 0, 4); mode[0] = 1;            /* infrastructure */
+    memset(auth, 0, 4); auth[0] = (uint8_t)(wpa ? 2 : 0);   /* 802.1X (PSK) or open */
+    if (zzp_wifi_h2c(w, H2C_SETOPMODE, mode, 4) != XS_OK || zzp_wifi_h2c(w, H2C_SETAUTH, auth, 4) != XS_OK ||
+        zzp_wifi_h2c(w, H2C_JOINBSS, p, plen) != XS_OK) {
+        fail(w, "the join command could not be sent"); return;
+    }
+    if (wpa) zzp_wpa_start(&w->wpa, w->want_pmk, w->bssid, w->mac, rsn, 22, w->seed);
+    w->joins++;
+    w->link = LINK_JOINING;
+    w->link_why = NULL;
+}
+
+/* the firmware's answer: a wlan_network, join_res at 24 (> 0 = the association id) */
+static void join_event(struct zzp_wifi *w, const uint8_t *p, uint32_t n)
+{
+    w->join_raw_len = n < sizeof(w->join_raw) ? n : sizeof(w->join_raw);
+    memcpy(w->join_raw, p, w->join_raw_len);
+    if (w->link != LINK_JOINING) return;
+    if (n < 28) { w->rx_bad++; return; }
+    w->join_res = (int)(int32_t)le32(p + 24);
+    if (w->join_res > 0) {
+        w->link = w->want_open ? LINK_UP : LINK_KEYS;
+        return;
+    }
+    fail(w, w->join_res == -1 ? "the network refused us (authentication failed)" :
+            w->join_res == -2 ? "the network refused us (association failed)" :
+            w->join_res == -4 ? "the network did not answer (timed out)" : "the join failed");
+}
+
+int zzp_wifi_connect(struct zzp_wifi *w, const char *ssid, const uint8_t *pmk, const uint8_t seed[20])
+{
+    int k;
+    if (w->state != WIFI_RUNNING) return XS_OFFLINE;
+    if (strlen(ssid) > 32) return XS_BADPARAM;
+    strcpy(w->want_ssid, ssid);
+    w->want_open = pmk == NULL;
+    if (pmk) memcpy(w->want_pmk, pmk, 32);
+    memcpy(w->seed, seed, 20);
+    w->link_why = NULL;
+    /* always a fresh scan first: it finds the network's strongest access point now */
+    w->target_len = 0;
+    w->target_signal = 0;
+    w->join_due = 0;
+    w->link = LINK_SCANNING;
+    k = zzp_wifi_scan_start(w);
+    if (k != XS_OK) fail(w, "the scan could not be started");
+    return k;
+}
+
+void zzp_wifi_join_due(struct zzp_wifi *w)
+{
+    if (!w->join_due) return;
+    w->join_due = 0;
+    if (w->link == LINK_SCANNING) join_now(w);
+}
+
+int zzp_wifi_disconnect(struct zzp_wifi *w)
+{
+    uint8_t z[4] = { 0, 0, 0, 0 };
+    int r = XS_OK;
+    if (w->link == LINK_JOINING || w->link == LINK_KEYS || w->link == LINK_UP) r = zzp_wifi_h2c(w, H2C_DISCONNECT, z, 4);
+    w->link = LINK_DOWN;
+    w->link_why = NULL;
+    w->want_ssid[0] = 0;
+    memset(w->want_pmk, 0, 32);
+    memset(&w->wpa, 0, sizeof(w->wpa));
+    return r;
+}
+
+/* ---- data frames ---------------------------------------------------------------- */
+
+int zzp_wifi_send(struct zzp_wifi *w, const uint8_t dst[6], uint16_t ethertype, const uint8_t *data, uint32_t len)
+{
+    uint8_t buf[R8712_TXDESC + 8 + 24 + 8 + 1600];
+    uint32_t hl = w->qos ? 26 : 24, sz = hl + 8 + len, off = R8712_TXDESC, wr;
+    uint8_t *f;
+    if (w->state != WIFI_RUNNING || !w->ep_be) return XS_OFFLINE;
+    if (len > 1600) return XS_BADPARAM;
+    memset(buf, 0, R8712_TXDESC + 8);
+    if ((sz + R8712_TXDESC) % (w->mps ? w->mps : 512) == 0) off += 8;
+    put32(buf, (sz & 0xffff) | ((off & 0xff) << 16) | (1UL << 31) | (1UL << 27) | (1UL << 26));   /* OWN FSG LSG */
+    put32(buf + 4, 5UL | (3UL << 8) | (w->qos ? 0 : (1UL << 16)));   /* the AP's entry (5), queue BE, [not QoS] */
+    if (dst[0] & 1) put32(buf + 8, 1UL << 7);           /* broadcast / multicast */
+    if (ethertype == 0x888E) {                          /* EAPOL at 1 Mbit/s, as r8712u sends it */
+        put32(buf + 16, 0x80000000UL);
+        put32(buf + 20, 0x001f8000UL);
+    }
+    f = buf + off;
+    memset(f, 0, hl);
+    f[0] = (uint8_t)(w->qos ? 0x88 : 0x08); f[1] = 0x01;   /* (QoS) data, to the AP */
+    memcpy(f + 4, w->bssid, 6);
+    memcpy(f + 10, w->mac, 6);
+    memcpy(f + 16, dst, 6);                             /* QoS control (TID 0) stays 0 */
+    memcpy(f + hl, "\xAA\xAA\x03\x00\x00\x00", 6);      /* LLC/SNAP */
+    f[hl + 6] = (uint8_t)(ethertype >> 8); f[hl + 7] = (uint8_t)ethertype;
+    memcpy(f + hl + 8, data, len);
+    wr = off + sz;
+    if (bulk_out(w, w->ep_be, buf, wr) != XS_OK) return w->err;
+    w->tx_frames++;
+    return XS_OK;
+}
+
+static void install_keys(struct zzp_wifi *w, int pairwise)
+{
+    uint8_t sta[24], grp[20];
+    if (pairwise) {
+        memset(sta, 0, sizeof(sta));
+        memcpy(sta, w->bssid, 6);
+        sta[6] = 4;                                     /* AES (CCMP) */
+        memcpy(sta + 7, w->wpa.ptk + 32, 16);           /* TK */
+        zzp_wifi_h2c(w, H2C_SETSTAKEY, sta, 23);
+        memset(sta, 0, sizeof(sta));
+    }
+    memset(grp, 0, sizeof(grp));
+    grp[0] = (uint8_t)(w->wpa.group_cipher == 2 ? 2 : 4);   /* TKIP or AES */
+    grp[1] = (uint8_t)w->wpa.gtk_id;
+    grp[2] = 1;                                         /* a group key */
+    memcpy(grp + 3, w->wpa.gtk, 16);
+    zzp_wifi_h2c(w, H2C_SETKEY, grp, 19);
+    memset(grp, 0, sizeof(grp));
+}
+
+static void rx_frame(struct zzp_wifi *w, const uint8_t *f, uint32_t n)
+{
+    uint32_t fc, hl;
+    uint8_t out[600];
+    int r;
+    if (n < 24) return;
+    fc = (uint32_t)(f[0] | (f[1] << 8));
+    if (((fc >> 2) & 3) != 2) return;                   /* not a data frame */
+    hl = 24;
+    if (fc & 0x80) hl += 2;                             /* QoS data */
+    if ((fc & 0x80) && (fc & 0x8000)) hl += 4;          /* + HT control */
+    if (fc & 0x4000) hl += 8;                           /* protected: the CCMP header (the chip decrypted it) */
+    if (n < hl + 8 || memcmp(f + hl, "\xAA\xAA\x03\x00\x00\x00", 6)) return;
+    if (f[hl + 6] != 0x88 || f[hl + 7] != 0x8E) return; /* only EAPOL for now */
+    if (w->link != LINK_KEYS && w->link != LINK_UP) return;
+    w->eapol_in++;
+    r = zzp_wpa_rx(&w->wpa, f + hl + 8, n - hl - 8, out, sizeof(out));
+    if (r > 0 && zzp_wifi_send(w, w->bssid, 0x888E, out, (uint32_t)r) == XS_OK) w->eapol_out++;
+    memset(out, 0, sizeof(out));
+    if (w->wpa.state == WPA_DONE && w->link == LINK_KEYS) { install_keys(w, 1); w->link = LINK_UP; }
+    else if (w->wpa.state == WPA_REKEYED) { install_keys(w, 0); w->wpa.state = WPA_DONE; }
+    else if (w->wpa.state == WPA_FAILED) fail(w, w->wpa.why ? w->wpa.why : "the key exchange failed");
 }
 
 /* ---- start-up ---------------------------------------------------------------- */

@@ -108,6 +108,14 @@ static void vo_stream(const uint8_t *p, uint32_t n)
 
 /* ---- the firmware's side once it runs: commands in, events out ---- */
 
+struct ap;
+static void sim_ap_join(void);
+static int sim_ap_tx(const uint8_t *frame, uint32_t n);
+static void sim_key(int code, const uint8_t *p, uint32_t n);
+static int join_ok = 1;                     /* what the simulated AP answers a join with */
+static uint8_t join_parm[400]; static uint32_t join_len;
+static int opmode_set, auth_set;
+
 #define RXQ 16
 static uint8_t rxq[RXQ][WIFI_RXBUF];
 static uint32_t rxqlen[RXQ];
@@ -116,6 +124,7 @@ static uint8_t evt_seq;
 static int h2c_count, h2c_bad, last_h2c_code, polls, polls_bad;
 static uint8_t last_survey[48];
 
+static uint32_t le32t(const uint8_t *p) { return (uint32_t)(p[0] | (p[1] << 8) | (p[2] << 16) | ((uint32_t)p[3] << 24)); }
 static void p32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24); }
 
 /* a transfer that starts with an event RX descriptor; events are added after it */
@@ -159,7 +168,8 @@ static uint32_t bss_make(uint8_t *b, const uint8_t *mac, const char *ssid, int c
     return n;
 }
 
-static const uint8_t RSN_PSK[] = { 48, 20, 1, 0, 0x00, 0x0F, 0xAC, 4, 1, 0, 0x00, 0x0F, 0xAC, 4, 1, 0, 0x00, 0x0F, 0xAC, 2, 0, 0 };
+static const uint8_t RSN_PSK_HT[] = { 48, 20, 1, 0, 0x00, 0x0F, 0xAC, 4, 1, 0, 0x00, 0x0F, 0xAC, 4, 1, 0, 0x00, 0x0F, 0xAC, 2, 0, 0,
+                                      45, 26, 0x6E, 0x01, 0x17, 0xff, 0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
 static const uint8_t RSN_MIXED[] = { 48, 24, 1, 0, 0x00, 0x0F, 0xAC, 4, 1, 0, 0x00, 0x0F, 0xAC, 4, 2, 0, 0x00, 0x0F, 0xAC, 2, 0x00, 0x0F, 0xAC, 8, 0x80, 0 };
 static const uint8_t RSN_EAP[] = { 48, 20, 1, 0, 0x00, 0x0F, 0xAC, 4, 1, 0, 0x00, 0x0F, 0xAC, 4, 1, 0, 0x00, 0x0F, 0xAC, 1, 0, 0 };
 static const uint8_t WPA_TKIP[] = { 221, 22, 0x00, 0x50, 0xF2, 1, 1, 0, 0x00, 0x50, 0xF2, 2, 1, 0, 0x00, 0x50, 0xF2, 2, 1, 0, 0x00, 0x50, 0xF2, 2 };
@@ -182,7 +192,7 @@ static void answer_survey(void)
     rx_push();
     /* two networks in one transfer */
     rx_new(1);
-    n = bss_make(b, M1, "HomeNet", 6, 60, 1, RSN_PSK, sizeof(RSN_PSK));
+    n = bss_make(b, M1, "HomeNet", 6, 60, 1, RSN_PSK_HT, sizeof(RSN_PSK_HT));
     n2 = bss_make(b2, M2, "Cafe", 1, 40, 0, DS6, 0);
     rx_event(8, b, n, 1);
     rx_event(8, b2, n2, 0);
@@ -192,7 +202,7 @@ static void answer_survey(void)
     rx_new(1); n = bss_make(b, M5, "Corp", 1, 55, 1, RSN_EAP, sizeof(RSN_EAP)); rx_event(8, b, n, 0); rx_push();
     rx_new(1); n = bss_make(b, M6, "Legacy", 3, 20, 1, WPA_TKIP, sizeof(WPA_TKIP)); rx_event(8, b, n, 0); rx_push();
     /* the first one again, stronger; a broken element must not hurt */
-    rx_new(1); n = bss_make(b, M1, "HomeNet", 6, 80, 1, RSN_PSK, sizeof(RSN_PSK)); rx_event(8, b, n, 0); rx_push();
+    rx_new(1); n = bss_make(b, M1, "HomeNet", 6, 80, 1, RSN_PSK_HT, sizeof(RSN_PSK_HT)); rx_event(8, b, n, 0); rx_push();
     rx_new(1); n = bss_make(b, M7, "Broken", 2, 10, 1, BAD_IE, sizeof(BAD_IE)); rx_event(8, b, n, 0); rx_push();
     /* an event that says it is longer than the transfer */
     t = rx_new(1);
@@ -219,6 +229,10 @@ static int h2c_in(const uint8_t *p, uint32_t n)
     last_h2c_code = (int)((hdr >> 16) & 0xff);
     h2c_count++;
     if (last_h2c_code == 18) { memcpy(last_survey, p + 40, 48); answer_survey(); }
+    if (last_h2c_code == 17) opmode_set = p[40];
+    if (last_h2c_code == 19) auth_set = p[40] | 0x100;
+    if (last_h2c_code == 14 && len <= sizeof(join_parm)) { memcpy(join_parm, p + 40, len); join_len = len; sim_ap_join(); }
+    if (last_h2c_code == 20 || last_h2c_code == 21) sim_key(last_h2c_code, p + 40, len);
     return XS_OK;
 }
 
@@ -250,6 +264,10 @@ static int sim_xfer(void *ctx, struct zzp_xfer *x)
         return XS_OK;
     }
     if (x->type == XT_BULK && x->dir_in) return rx_out(x);
+    if (x->type == XT_BULK && !x->dir_in && x->ep == 0x06) {
+        x->actual = x->len;
+        return sim_ap_tx(x->data, x->len);
+    }
     if (x->type == XT_BULK && !x->dir_in && x->ep == 0x0d) {
         if (C.section != 3) { C.bad_out++; return XS_STALL; }
         x->actual = x->len;
@@ -378,6 +396,296 @@ static void test_wpa(void)
     CHECK(!zzp_wpa_pmk("password", (const uint8_t *)"", 0, pmk), "an empty SSID was taken");
 }
 
+/* a WPA2 authenticator, enough to drive the supplicant: messages 1 and 3 and
+ * a group rekey; it checks every MIC the supplicant sends */
+static const uint8_t RSN_OURS[22] = { 48, 20, 1, 0, 0x00, 0x0F, 0xAC, 4, 1, 0, 0x00, 0x0F, 0xAC, 4, 1, 0, 0x00, 0x0F, 0xAC, 2, 0, 0 };
+struct ap { uint8_t pmk[32], aa[6], spa[6], anonce[32], ptk[48], replay[8], gtk[16]; };
+
+static void ap_ptk(struct ap *a, const uint8_t *snonce)
+{
+    uint8_t d[76];
+    int af = memcmp(a->aa, a->spa, 6) < 0, nf = memcmp(a->anonce, snonce, 32) < 0;
+    memcpy(d, af ? a->aa : a->spa, 6); memcpy(d + 6, af ? a->spa : a->aa, 6);
+    memcpy(d + 12, nf ? a->anonce : snonce, 32); memcpy(d + 44, nf ? snonce : a->anonce, 32);
+    zzp_prf(a->pmk, 32, "Pairwise key expansion", d, 76, a->ptk, 48);
+}
+
+static int ap_msg(struct ap *a, uint8_t *out, uint32_t info, const uint8_t *nonce, const uint8_t *kd, uint32_t kdlen, int mic)
+{
+    uint32_t body = 95 + kdlen;
+    uint8_t d[20];
+    int i;
+    memset(out, 0, 4 + body);
+    out[0] = 2; out[1] = 3; out[2] = (uint8_t)(body >> 8); out[3] = (uint8_t)body;
+    out[4] = 2; out[5] = (uint8_t)(info >> 8); out[6] = (uint8_t)info; out[8] = 16;
+    for (i = 7; i >= 0; i--) if (++a->replay[i]) break;
+    memcpy(out + 9, a->replay, 8);
+    if (nonce) memcpy(out + 17, nonce, 32);
+    out[4 + 93] = (uint8_t)(kdlen >> 8); out[4 + 94] = (uint8_t)kdlen;
+    memcpy(out + 4 + 95, kd, kdlen);
+    if (mic) { zzp_hmac_sha1(a->ptk, 16, out, 4 + body, d); memcpy(out + 4 + 77, d, 16); }
+    return (int)(4 + body);
+}
+
+static int sup_mic_ok(const struct ap *a, const uint8_t *f, int n)
+{
+    uint8_t c[600], d[20];
+    memcpy(c, f, (size_t)n);
+    memset(c + 4 + 77, 0, 16);
+    zzp_hmac_sha1(a->ptk, 16, c, (uint32_t)n, d);
+    return !memcmp(d, f + 4 + 77, 16);
+}
+
+/* GTK KDE + padding, wrapped with the KEK */
+static int ap_gtk_data(struct ap *a, uint8_t *out, int id)
+{
+    uint8_t plain[32];
+    memset(plain, 0, sizeof(plain));
+    plain[0] = 0xdd; plain[1] = 22; plain[2] = 0x00; plain[3] = 0x0F; plain[4] = 0xAC; plain[5] = 1;
+    plain[6] = (uint8_t)id; memcpy(plain + 8, a->gtk, 16);
+    plain[24] = 0xdd;                           /* padding to a multiple of 8 */
+    zzp_aes_wrap(a->ptk + 16, plain, 32, out);
+    return 40;
+}
+
+
+/* ---- the simulated AP behind the chip: join, then the 4-way handshake ---- */
+
+static struct ap SA;
+static uint8_t sim_pmk[32];
+static int ap_done, ap_bad, sta_key_ok, grp_key_ok, join_bad, m1_sent;
+static const uint8_t SIM_BSSID[6] = { 2, 0, 0, 0, 0, 1 };
+
+static void sim_eapol_to_sta(const uint8_t *e, int n)
+{
+    uint8_t *t = rx_new(0);
+    uint8_t *f = t + 24;
+    uint32_t len = 24 + 8 + (uint32_t)n;
+    p32(t, len);
+    f[0] = 0x08; f[1] = 0x02;                   /* data, from the AP */
+    memcpy(f + 4, MAC, 6); memcpy(f + 10, SA.aa, 6); memcpy(f + 16, SA.aa, 6);
+    memcpy(f + 24, "\xAA\xAA\x03\x00\x00\x00\x88\x8E", 8);
+    memcpy(f + 32, e, (size_t)n);
+    rxqlen[rxq_tail] = 24 + len;
+    rx_push();
+}
+
+static void sim_m1(void)
+{
+    uint8_t f[200];
+    int n = ap_msg(&SA, f, KI_VER_AES | KI_PAIRWISE | KI_ACK, SA.anonce, NULL, 0, 0);
+    sim_eapol_to_sta(f, n);
+    m1_sent++;
+}
+
+static void sim_ap_join(void)
+{
+    uint8_t ev[200];
+    uint32_t len = le32t(join_parm), ie = le32t(join_parm + 112);
+    int wpa = ie > 12;
+    if (len != 116 + ie || join_len != ((len + 7) & ~7u)) join_bad++;
+    if (memcmp(join_parm + 4, SIM_BSSID, 6) && join_parm[9] != 2) { /* the open test joins Cafe (bssid ..:02) */ }
+    if (wpa && (ie != 12 + 22 + 9 + 28 || memcmp(join_parm + 116 + 12, RSN_OURS, 22) ||
+                join_parm[116 + 34] != 221 || join_parm[116 + 43] != 45 || join_parm[116 + 45] != 0xE2)) join_bad++;
+    if (opmode_set != 1 || auth_set != ((wpa ? 2 : 0) | 0x100)) join_bad++;
+    memset(ev, 0, sizeof(ev));
+    p32(ev + 24, (uint32_t)(join_ok ? 1 : -2));
+    memcpy(ev + 28, join_parm, 116);
+    rx_new(1); rx_event(10, ev, 28 + 116, 0); rx_push();
+    if (!join_ok || !wpa) return;
+    memset(&SA, 0, sizeof(SA));
+    memcpy(SA.pmk, sim_pmk, 32);
+    memcpy(SA.aa, join_parm + 4, 6);
+    memcpy(SA.spa, MAC, 6);
+    for (len = 0; len < 32; len++) SA.anonce[len] = (uint8_t)(len * 3);
+    for (len = 0; len < 16; len++) SA.gtk[len] = (uint8_t)(0xC0 + len);
+    sim_m1();
+}
+
+static int sim_ap_tx(const uint8_t *p, uint32_t n)
+{
+    uint32_t dw0, dw1, sz, off, info;
+    const uint8_t *f, *e;
+    uint8_t m3[300], kd[64];
+    int k;
+    if (n < 32 + 24 + 8 + 4) { ap_bad++; return XS_OK; }
+    dw0 = le32t(p); dw1 = le32t(p + 4);
+    sz = dw0 & 0xffff; off = (dw0 >> 16) & 0xff;
+    if (off != 32 || sz + 32 != n || (dw1 & 0x1f) != 5 || ((dw1 >> 8) & 0x1f) != 3 || (dw1 & (1UL << 16)) || le32t(p + 16) != 0x80000000UL) ap_bad++;
+    f = p + off;                                                /* HomeNet does 802.11n: QoS data frames */
+    if (f[0] != 0x88 || f[1] != 0x01 || memcmp(f + 4, SA.aa, 6) || memcmp(f + 10, MAC, 6) ||
+        memcmp(f + 26, "\xAA\xAA\x03\x00\x00\x00\x88\x8E", 8)) { ap_bad++; return XS_OK; }
+    e = f + 34;
+    sz -= 2;
+    info = (uint32_t)((e[5] << 8) | e[6]);
+    if ((info & KI_PAIRWISE) && !(info & KI_SECURE)) {          /* message 2 */
+        ap_ptk(&SA, e + 17);
+        if (!sup_mic_ok(&SA, e, (int)(sz - 32))) {                /* wrong passphrase: M1 again, then give up */
+            if (m1_sent < 2) sim_m1();
+            else { uint8_t d[8]; memset(d, 0, 8); memcpy(d, SA.aa, 6); rx_new(1); rx_event(12, d, 8, 0); rx_push(); }
+            return XS_OK;
+        }
+        k = ap_gtk_data(&SA, kd, 1);
+        k = ap_msg(&SA, m3, KI_VER_AES | KI_PAIRWISE | KI_ACK | KI_MIC | KI_INSTALL | KI_SECURE | KI_ENCDATA, SA.anonce, kd, (uint32_t)k, 1);
+        sim_eapol_to_sta(m3, k);
+    } else if (info & KI_PAIRWISE) {                             /* message 4 */
+        if (sup_mic_ok(&SA, e, (int)(sz - 32))) ap_done = 1; else ap_bad++;
+    }
+    return XS_OK;
+}
+
+static void sim_key(int code, const uint8_t *p, uint32_t n)
+{
+    if (code == 21 && n >= 23 && !memcmp(p, SA.aa, 6) && p[6] == 4 && !memcmp(p + 7, SA.ptk + 32, 16)) sta_key_ok = 1;
+    if (code == 20 && n >= 19 && p[0] == 4 && p[1] == 1 && p[2] == 1 && !memcmp(p + 3, SA.gtk, 16)) grp_key_ok = 1;
+}
+
+static int run_link(struct zzp_wifi *w, uint8_t *buf)
+{
+    int n;
+    for (n = 0; n < 60; n++) {
+        int r = zzp_wifi_rx_poll(w, buf);
+        if (w->join_due) { zzp_wifi_join_due(w); continue; }
+        if (r != XS_OK && w->link != LINK_SCANNING) break;
+    }
+    return w->link;
+}
+
+static void test_join(struct zzp_wifi *w)
+{
+    uint8_t *buf = malloc(WIFI_RXBUF), seed[20];
+    int st;
+    memset(seed, 9, 20);
+    zzp_wpa_pmk("correct horse", (const uint8_t *)"HomeNet", 7, sim_pmk);
+
+    /* WPA2-PSK: scan, join, the 4-way handshake, keys into the chip */
+    rxq_head = rxq_tail = 0;
+    CHECK(zzp_wifi_connect(w, "HomeNet", sim_pmk, seed) == XS_OK && w->link == LINK_SCANNING, "connect did not scan");
+    st = run_link(w, buf);
+    CHECK(st == LINK_UP, "WPA2 join: link %s (%s)", zzp_wifi_link_name(st), w->link_why ? w->link_why : "");
+    CHECK(join_bad == 0, "the join command was malformed (%d)", join_bad);
+    CHECK(!memcmp(w->bssid, SIM_BSSID, 6) && w->channel == 6, "joined the wrong access point");
+    CHECK(ap_done && ap_bad == 0, "the AP did not finish (done %d, bad %d)", ap_done, ap_bad);
+    CHECK(w->eapol_in == 2 && w->eapol_out == 2, "EAPOL in %u out %u", (unsigned)w->eapol_in, (unsigned)w->eapol_out);
+    CHECK(sta_key_ok && grp_key_ok, "keys into the chip: pairwise %d group %d", sta_key_ok, grp_key_ok);
+
+    /* the wrong passphrase: the AP sends message 1 again, then drops us */
+    rxq_head = rxq_tail = 0; ap_done = 0; m1_sent = 0;
+    {
+        uint8_t bad[32];
+        zzp_wpa_pmk("wrong horse", (const uint8_t *)"HomeNet", 7, bad);
+        zzp_wpa_pmk("correct horse", (const uint8_t *)"HomeNet", 7, sim_pmk);
+        zzp_wifi_connect(w, "HomeNet", bad, seed);
+    }
+    st = run_link(w, buf);
+    CHECK(st == LINK_FAILED && w->link_why && strstr(w->link_why, "passphrase"), "wrong passphrase: %s (%s)", zzp_wifi_link_name(st), w->link_why ? w->link_why : "");
+    CHECK(!ap_done && m1_sent == 2, "wrong passphrase: done %d, M1 sent %d", ap_done, m1_sent);
+
+    /* an open network: no keys */
+    rxq_head = rxq_tail = 0; sta_key_ok = grp_key_ok = 0;
+    zzp_wifi_connect(w, "Cafe", NULL, seed);
+    st = run_link(w, buf);
+    CHECK(st == LINK_UP && !sta_key_ok && join_bad == 0, "open join: %s (%s)", zzp_wifi_link_name(st), w->link_why ? w->link_why : "");
+
+    /* refused, not there, WPA2 asked of an open network, WEP */
+    rxq_head = rxq_tail = 0; join_ok = 0;
+    zzp_wifi_connect(w, "HomeNet", sim_pmk, seed);
+    st = run_link(w, buf);
+    CHECK(st == LINK_FAILED && strstr(w->link_why, "association"), "refused: %s", w->link_why ? w->link_why : "");
+    join_ok = 1;
+    rxq_head = rxq_tail = 0;
+    zzp_wifi_connect(w, "Nowhere", sim_pmk, seed);
+    st = run_link(w, buf);
+    CHECK(st == LINK_FAILED && strstr(w->link_why, "not found"), "not found: %s", w->link_why ? w->link_why : "");
+    rxq_head = rxq_tail = 0;
+    zzp_wifi_connect(w, "Cafe", sim_pmk, seed);
+    st = run_link(w, buf);
+    CHECK(st == LINK_FAILED && strstr(w->link_why, "open"), "open asked for WPA2: %s", w->link_why ? w->link_why : "");
+    rxq_head = rxq_tail = 0;
+    zzp_wifi_connect(w, "OldRouter", sim_pmk, seed);
+    st = run_link(w, buf);
+    CHECK(st == LINK_FAILED && strstr(w->link_why, "WEP"), "WEP: %s", w->link_why ? w->link_why : "");
+    zzp_wifi_disconnect(w);
+    CHECK(w->link == LINK_DOWN && !w->want_ssid[0], "disconnect");
+    rxq_head = rxq_tail = 0;
+    free(buf);
+}
+
+static void test_handshake(void)
+{
+    struct zzp_aes ae;
+    struct zzp_wpa s;
+    struct ap a;
+    uint8_t blk[16], wrapped[24], back[16], f[600], r[600], kd[64], seed[20], prf[64];
+    int n, m, i;
+    static const uint8_t k16[16] = { 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15 };
+    static const uint8_t pt[16] = { 0x00,0x11,0x22,0x33,0x44,0x55,0x66,0x77,0x88,0x99,0xaa,0xbb,0xcc,0xdd,0xee,0xff };
+    uint8_t key20[20];
+
+    /* FIPS 197 C.1, RFC 3394 4.1, IEEE 802.11i H.3 (PRF test 1) */
+    zzp_aes_key(&ae, k16);
+    zzp_aes_enc(&ae, pt, blk);
+    CHECK(hex_is(blk, 16, "69c4e0d86a7b0430d8cdb78070b4c55a"), "AES-128 encrypt");
+    zzp_aes_dec(&ae, blk, back);
+    CHECK(!memcmp(back, pt, 16), "AES-128 decrypt");
+    zzp_aes_wrap(k16, pt, 16, wrapped);
+    CHECK(hex_is(wrapped, 24, "1fa68b0a8112b447aef34bd8fb5a7b829d3e862371d2cfe5"), "AES key wrap");
+    CHECK(zzp_aes_unwrap(k16, wrapped, 24, back) && !memcmp(back, pt, 16), "AES key unwrap");
+    wrapped[3] ^= 1;
+    CHECK(!zzp_aes_unwrap(k16, wrapped, 24, back), "a damaged wrap was taken");
+    memset(key20, 0x0b, 20);
+    zzp_prf(key20, 20, "prefix", (const uint8_t *)"Hi There", 8, prf, 64);
+    CHECK(hex_is(prf, 64, "bcd4c650b30b9684951829e0d75f9d54b862175ed9f00606e17d8da35402ffee75df78c3d31e0f889f012120c0862beb67753e7439ae242edb8373698356cf5a"), "PRF-512");
+
+    /* the 4-way handshake, nonces fixed so the PTK can be checked against Python's */
+    memset(&a, 0, sizeof(a));
+    zzp_wpa_pmk("password", (const uint8_t *)"IEEE", 4, a.pmk);
+    memcpy(a.aa, "\x02\x00\x00\x00\x00\x01", 6);
+    memcpy(a.spa, "\x1c\xbd\xb9\x00\x00\x01", 6);
+    for (i = 0; i < 32; i++) a.anonce[i] = (uint8_t)i;
+    for (i = 0; i < 16; i++) a.gtk[i] = (uint8_t)(0xA0 + i);
+    memset(seed, 7, 20);
+    zzp_wpa_start(&s, a.pmk, a.aa, a.spa, RSN_OURS, sizeof(RSN_OURS), seed);
+    for (i = 0; i < 32; i++) s.snonce[i] = (uint8_t)(100 + i);
+    n = ap_msg(&a, f, KI_VER_AES | KI_PAIRWISE | KI_ACK, a.anonce, NULL, 0, 0);
+    m = zzp_wpa_rx(&s, f, (uint32_t)n, r, sizeof(r));
+    CHECK(m > 0 && s.state == WPA_GOT_M1, "no message 2 (state %d, %s)", s.state, s.why ? s.why : "");
+    CHECK(hex_is(s.ptk, 48, "4a4e422777a80aa0b1457a19de3d936f0d08db9182e86940528635d3147e8c8d219b3bc55913de8ff03d73eb1bc94166"), "PTK differs from Python's");
+    ap_ptk(&a, r + 17);
+    CHECK(m > 0 && sup_mic_ok(&a, r, m), "message 2's MIC is wrong");
+    CHECK(m == 4 + 95 + 22 && !memcmp(r + 4 + 95, RSN_OURS, 22) && r[4 + 94] == 22, "message 2 does not carry our RSN element");
+    CHECK(((r[5] << 8) | r[6]) == (KI_VER_AES | KI_PAIRWISE | KI_MIC), "message 2 key info %04X", (r[5] << 8) | r[6]);
+    n = ap_gtk_data(&a, kd, 1);
+    n = ap_msg(&a, f, KI_VER_AES | KI_PAIRWISE | KI_ACK | KI_MIC | KI_INSTALL | KI_SECURE | KI_ENCDATA, a.anonce, kd, (uint32_t)n, 1);
+    m = zzp_wpa_rx(&s, f, (uint32_t)n, r, sizeof(r));
+    CHECK(m == 4 + 95 && s.state == WPA_DONE, "no message 4 (state %d, %s)", s.state, s.why ? s.why : "");
+    CHECK(m > 0 && sup_mic_ok(&a, r, m) && ((r[5] << 8) | r[6]) == (KI_VER_AES | KI_PAIRWISE | KI_MIC | KI_SECURE), "message 4 wrong");
+    CHECK(s.gtk_len == 16 && s.gtk_id == 1 && !memcmp(s.gtk, a.gtk, 16), "the group key was not found");
+    /* the same message 3 again (a replay) is ignored */
+    s.state = WPA_DONE;
+    CHECK(zzp_wpa_rx(&s, f, (uint32_t)n, r, sizeof(r)) == 0 && s.replays == 1, "a replay was answered");
+    /* a group rekey */
+    for (i = 0; i < 16; i++) a.gtk[i] = (uint8_t)(0xB0 + i);
+    n = ap_gtk_data(&a, kd, 2);
+    n = ap_msg(&a, f, KI_VER_AES | KI_ACK | KI_MIC | KI_SECURE | KI_ENCDATA, NULL, kd, (uint32_t)n, 1);
+    m = zzp_wpa_rx(&s, f, (uint32_t)n, r, sizeof(r));
+    CHECK(m == 4 + 95 && s.state == WPA_REKEYED && s.gtk_id == 2 && !memcmp(s.gtk, a.gtk, 16), "group rekey (state %d)", s.state);
+    CHECK(m > 0 && sup_mic_ok(&a, r, m) && ((r[5] << 8) | r[6]) == (KI_VER_AES | KI_MIC | KI_SECURE), "group message 2 wrong");
+
+    /* the wrong passphrase: message 3's MIC does not match, nothing is installed */
+    memset(&a.replay, 0, 8);
+    zzp_wpa_pmk("wrongpassword", (const uint8_t *)"IEEE", 4, prf);
+    zzp_wpa_start(&s, prf, a.aa, a.spa, RSN_OURS, sizeof(RSN_OURS), seed);
+    n = ap_msg(&a, f, KI_VER_AES | KI_PAIRWISE | KI_ACK, a.anonce, NULL, 0, 0);
+    m = zzp_wpa_rx(&s, f, (uint32_t)n, r, sizeof(r));
+    ap_ptk(&a, r + 17);
+    CHECK(m > 0 && !sup_mic_ok(&a, r, m), "a wrong passphrase gave a right MIC");
+    n = ap_gtk_data(&a, kd, 1);
+    n = ap_msg(&a, f, KI_VER_AES | KI_PAIRWISE | KI_ACK | KI_MIC | KI_INSTALL | KI_SECURE | KI_ENCDATA, a.anonce, kd, (uint32_t)n, 1);
+    m = zzp_wpa_rx(&s, f, (uint32_t)n, r, sizeof(r));
+    CHECK(m == 0 && s.state == WPA_GOT_M1 && s.bad_mic == 1 && s.why && strstr(s.why, "passphrase"), "wrong passphrase: %d %d", m, s.state);
+}
+
 int main(void)
 {
     struct zzp_bus b;
@@ -387,6 +695,7 @@ int main(void)
     int st, cut;
 
     test_wpa();
+    test_handshake();
 
     /* the whole of milestone 1, each chip cut */
     for (cut = 1; cut <= 3; cut++) {
@@ -465,6 +774,7 @@ int main(void)
         free(buf);
         rxq_head = rxq_tail = 0;
     }
+    test_join(&w);
 
     /* no firmware file: the MAC still shows */
     chip_reset(2);

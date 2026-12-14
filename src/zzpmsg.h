@@ -35,7 +35,9 @@
                              * arg 2 = the same for programs: a first line "adapter<TAB>name<TAB>MAC<TAB>state"
                              *         (state: ready, scanning, ...; rc -1 and no lines when there is no
                              *         adapter), then per network "signal<TAB>channel<TAB>security bits
-                             *         (WSEC_*)<TAB>BSSID<TAB>name", strongest first */
+                             *         (WSEC_*)<TAB>BSSID<TAB>name", strongest first;
+                             * arg 3 = the saved networks changed (ZZWiFi): read ENV:ZZPlug.wifi again
+                             *         and join */
 
 struct zzp_msg {
     struct Message m;
