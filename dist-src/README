@@ -40,9 +40,9 @@ setup that loads all its classes takes 1,781 KB in 6 tasks. Poseidon does
 much more (audio, printers, network, other USB cards); ZZPlug only does what
 is listed above, with nothing to set up.
 
-A hub plugged in when the Amiga is switched on is found only after it is
-unplugged and plugged in again (a ZZ9000 firmware start-up issue,
-zz9000-firmware#194); a warm reboot keeps it.
+With ZZ9000 firmware older than 3.0, a hub plugged in when the Amiga is
+switched on is found only after it is unplugged and plugged in again
+(zz9000-firmware#194, fixed in firmware 3.0.0-rc2); a warm reboot keeps it.
 
 Using it, from a Shell:
   ZZPlug                   what is plugged in

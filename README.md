@@ -53,7 +53,7 @@ driver for it yet.
 
 ## Compared with Poseidon
 
-Measured on an A4000 (TF4060, AmigaOS 3.2, ZZ9000 firmware 2.9) with a powered
+Measured with ZZPlug 0.9.4 (before WiFi) on an A4000 (TF4060, AmigaOS 3.2, ZZ9000 firmware 2.9) with a powered
 USB 2.0 hub on the ZZ9000's port and nothing else plugged in: free memory
 (`Avail FLUSH`) with neither running, then with one of them started.
 
@@ -61,7 +61,7 @@ USB 2.0 hub on the ZZ9000's port and nothing else plugged in: free memory
 |---|---|---|
 | Memory while running | 328 KB (fast RAM) | 1,781 KB (fast RAM) |
 | Tasks | 1 | 6 |
-| Files | `C:ZZPlug` (80 KB); ZZPlugPrefs is optional | poseidon.library, the hardware driver, one class file per kind of device, Trident, the stack loader |
+| Files | `C:ZZPlug` (140 KB with 0.9.6); ZZPlugPrefs is optional | poseidon.library, the hardware driver, one class file per kind of device, Trident, the stack loader |
 | Setting up | None: start it and plug in | Trident: find the hardware, add the classes, save |
 | Also drives the A314's Pi | Yes, in the same 328 KB | Needs a second hardware driver |
 
@@ -249,10 +249,13 @@ Roadshow:  AddNetInterface <a file with device=zzwifi.device and the address>
 
 ## Known limits
 
-- **A hub plugged in when the Amiga is switched on is not found until it is
-  unplugged and plugged in again.** A warm reboot keeps it. This is in the
-  ZZ9000 firmware's USB start-up, reported as
-  [zz9000-firmware#194](https://github.com/BlitterStudio/zz9000-firmware/issues/194).
+- **With ZZ9000 firmware older than 3.0, a hub plugged in when the Amiga is
+  switched on is not found until it is unplugged and plugged in again.** A
+  warm reboot keeps it. The firmware's USB start-up caused this
+  ([zz9000-firmware#194](https://github.com/BlitterStudio/zz9000-firmware/issues/194));
+  it is fixed from firmware 3.0.0-rc2 on
+  ([#436](https://github.com/BlitterStudio/zz9000-firmware/pull/436), tested
+  on an A4000 with a Belkin hub).
 - **Tested with USB 2.0 hubs only.** A USB 1.1 hub may not work with mice
   and keyboards behind it. Tested: Belkin F4U020 (Terminus, 1A40:0101) and
   Genesys GL850G (05E3:0608). Mice and keyboards behind a GL850G need
@@ -269,6 +272,12 @@ Roadshow:  AddNetInterface <a file with device=zzwifi.device and the address>
 - Keyboards are driven in boot protocol: their extra keys (media, power) are
   not. The wheel only scrolls in programs that understand NewMouse wheel
   events (most current ones do).
+- **WiFi: one adapter so far**, the D-Link DWA-131 rev A1 (RTL8188SU/RTL8192SU).
+  Other Realtek chips (RTL8188EU, RTL8192CU, ...) and other makes need drivers
+  of their own. WPA2-PSK only (and open networks, untested): not WPA3-only,
+  WPA2-Enterprise or WEP. Frames the access point bundles together (A-MSDU)
+  are dropped; ordinary traffic doesn't use them. Tested on the ZZ9000's port
+  only, not through an A314.
 
 ## A device that doesn't work yet
 
