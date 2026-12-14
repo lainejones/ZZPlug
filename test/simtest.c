@@ -297,6 +297,14 @@ int main(void)
         S.dev[f].attention = 1;
         CHECK(zzp_msd_check(&ms) == MSD_CHANGED, "card check: a card put back (unit attention) counts as changed");
         CHECK(zzp_msd_check(&ms) == MSD_OK, "card check: and then it is ready");
+
+        /* one slot at a time (a unit per card) */
+        r = zzp_msd_init_lun(&ms, &B, fi, 1);
+        CHECK(r == MSD_NOMEDIA && ms.max_lun == 3, "slot 2 of 4 asked for alone: no card, and the reader's 4 slots are known");
+        r = zzp_msd_init_lun(&ms, &B, fi, 2);
+        CHECK(r == MSD_OK && ms.lun == 2 && ms.blocks == 4096, "slot 3 asked for alone: its card");
+        r = zzp_msd_init_lun(&ms, &B, fi, 5);
+        CHECK(r == MSD_NOMEDIA, "a slot the reader does not have: no medium");
         S.dev[f].luns = 0;
         S.dev[f].card_lun = 0;
 

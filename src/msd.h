@@ -43,6 +43,9 @@ struct zzp_msd {
 
 int  zzp_msd_find(const struct zzp_dev *d);                      /* bulk-only SCSI interface index, -1 none */
 int  zzp_msd_init(struct zzp_msd *m, struct zzp_bus *b, int dev);    /* MSD_OK when ready with a capacity */
+/* the same for one logical unit (a card reader's slot; -1 = the first with a medium);
+ * max_lun is set even when that unit has none */
+int  zzp_msd_init_lun(struct zzp_msd *m, struct zzp_bus *b, int dev, int lun);
 int  zzp_msd_read(struct zzp_msd *m, uint32_t lba, uint32_t count, void *buf);
 int  zzp_msd_write(struct zzp_msd *m, uint32_t lba, uint32_t count, const void *buf);
 int  zzp_msd_sync(struct zzp_msd *m);                            /* SYNCHRONIZE CACHE, tolerated if unsupported */

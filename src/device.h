@@ -12,7 +12,7 @@
 #include "msd.h"
 
 #define ZZD_NAME  "zzusbdisk.device"
-#define ZZD_UNITS 4
+#define ZZD_UNITS 6               /* sticks, and cards: one per card reader slot with a card in it */
 
 struct zzd_unit {
     int present;                /* a ready stick is behind this unit */

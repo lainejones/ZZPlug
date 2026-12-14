@@ -198,7 +198,9 @@ static int probe_lun(struct zzp_msd *m, uint8_t lun)
     return r;
 }
 
-int zzp_msd_init(struct zzp_msd *m, struct zzp_bus *b, int dev)
+int zzp_msd_init(struct zzp_msd *m, struct zzp_bus *b, int dev) { return zzp_msd_init_lun(m, b, dev, -1); }
+
+int zzp_msd_init_lun(struct zzp_msd *m, struct zzp_bus *b, int dev, int want)
 {
     const struct zzp_dev *d = &b->dev[dev];
     const struct zzp_if *f;
@@ -226,8 +228,9 @@ int zzp_msd_init(struct zzp_msd *m, struct zzp_bus *b, int dev)
     if (m->lun_reply == XS_OK && got == 1 && lun < 16)
         m->max_lun = lun;
 
-    /* a card reader has one logical unit per slot: take the first with a card in it */
-    for (l = 0; l <= m->max_lun; l++) {
+    /* a card reader has one logical unit per slot: take the first with a card in it (or the one asked for) */
+    if (want > (int)m->max_lun) return MSD_NOMEDIA;
+    for (l = want < 0 ? 0 : want; l <= (want < 0 ? (int)m->max_lun : want); l++) {
         r = probe_lun(m, (uint8_t)l);
         if (l < MSD_LUNS) m->lun_res[l] = r;
         if (r == MSD_OK) break;

@@ -109,6 +109,7 @@ struct stick {
     char serial[ZZP_STRLEN];
     struct zzp_msd msd;
     int status;                 /* MSD_* of the last init */
+    int slot;                   /* the logical unit (card reader slot) it serves; -1: a reader with no card */
     int nparts;
     char what[64];              /* with nothing to mount: what the stick has instead (NTFS, exFAT, ...) */
     struct zzp_part parts[MAXPART];
@@ -296,8 +297,8 @@ static void mount_amiga(int unit, int j)
     if (st == 1) {                               /* mounted before: the disk change is enough */
         strcpy(s->name[j], name);
         s->mstart[j] = p->start; s->mcount[j] = p->count;
-        return;
         sprintf(mountmsg, "%s: back (%s)", name, zzp_part_kind(p, kind));
+        return;
     }
 
     fse = fs_resident(dt);
@@ -346,7 +347,6 @@ static void mount_amiga(int unit, int j)
     }
 }
 
-/* after a scan: match the storage devices on the bus to units, start them, mount what is new */
 /* a unit whose medium is ready: its partitions, the device unit, the mounts */
 static void stick_mount(int k)
 {
@@ -362,37 +362,87 @@ static void stick_mount(int k)
                 s->what[0] ? " (it has " : "", s->what, s->what[0] ? "; reformat it as FAT32 to use it here)" : "");
 }
 
+/* a unit for device i's slot lun: the one it had (same stick, same slot; or a
+ * reader's empty unit), else one nobody has used, else any free one. Never
+ * another slot's unit of the same reader: that one is another card's. NULL = all taken */
+static struct stick *unit_for(int i, int lun)
+{
+    const struct zzp_dev *u = &B.dev[i];
+    int k, pass;
+    for (pass = 0; pass < 2; pass++)
+        for (k = 0; k < ZZD_UNITS; k++)
+            if (ST[k].used && ST[k].dev < 0 && ST[k].vid == u->vid && ST[k].pid == u->pid && !strcmp(ST[k].serial, u->serial)
+                && (pass ? ST[k].slot < 0 || lun < 0 : ST[k].slot == lun))
+                return &ST[k];
+    for (k = 0; k < ZZD_UNITS; k++) if (!ST[k].used) return &ST[k];
+    for (k = 0; k < ZZD_UNITS; k++) if (ST[k].dev < 0) return &ST[k];
+    return NULL;
+}
+
+/* device i, set up in m (status r, slot lun, -1 = no medium in any): give it a
+ * unit - the device's empty-reader unit if it has one. Returns the unit, -1 none. */
+static int slot_found(int i, int lun, const struct zzp_msd *m, int r)
+{
+    const struct zzp_dev *u = &B.dev[i];
+    struct stick *s = NULL;
+    int k;
+    for (k = 0; k < ZZD_UNITS && !s; k++)
+        if (ST[k].used && ST[k].dev == i && ST[k].status != MSD_OK) s = &ST[k];
+    if (!s && !(s = unit_for(i, lun))) return -1;   /* more cards and sticks than units */
+    if (!s->used || s->vid != u->vid || s->pid != u->pid || strcmp(s->serial, u->serial) || s->slot != lun)
+        { s->nparts = 0; s->what[0] = 0; }      /* a different stick or card on this unit */
+    s->used = 1;
+    s->dev = i;
+    s->slot = lun;
+    s->vid = u->vid; s->pid = u->pid;
+    strcpy(s->serial, u->serial);
+    s->msd = *m;
+    s->status = r;
+    return (int)(s - ST);
+}
+
+static int slot_taken(int i, int lun)
+{
+    int k;
+    for (k = 0; k < ZZD_UNITS; k++)
+        if (ST[k].used && ST[k].dev == i && ST[k].status == MSD_OK && ST[k].slot == lun) return 1;
+    return 0;
+}
+
+/* every other slot of device i (a card reader) that has a card: a unit each */
+static void other_slots(int i, int max_lun, int mount)
+{
+    static struct zzp_msd tmp;
+    int l, k;
+    for (l = 0; l <= max_lun; l++) {
+        if (slot_taken(i, l) || zzp_msd_init_lun(&tmp, &B, i, l) != MSD_OK) continue;
+        k = slot_found(i, l, &tmp, MSD_OK);
+        if (k >= 0 && mount) stick_mount(k);
+    }
+}
+
+/* after a scan: match the storage devices on the bus to units (one per card
+ * in a reader's slots), start them, mount what is new */
 static void sticks_after_scan(void)
 {
-    int i, k;
+    static struct zzp_msd tmp;
+    int i, k, r;
     for (k = 0; k < ZZD_UNITS; k++) ST[k].dev = -1;
     for (i = 0; i < B.ndev; i++) {
-        struct zzp_dev *u = &B.dev[i];
-        struct stick *s = NULL;
+        const struct zzp_dev *u = &B.dev[i];
         if (!u->used || !u->ok || zzp_msd_find(u) < 0) continue;
-        for (k = 0; k < ZZD_UNITS && !s; k++)   /* the same stick as before keeps its unit */
-            if (ST[k].used && ST[k].dev < 0 && ST[k].vid == u->vid && ST[k].pid == u->pid && !strcmp(ST[k].serial, u->serial))
-                s = &ST[k];
-        for (k = 0; k < ZZD_UNITS && !s; k++)   /* else a unit nobody has mounted, else any free one */
-            if (!ST[k].used) s = &ST[k];
-        for (k = 0; k < ZZD_UNITS && !s; k++)
-            if (ST[k].dev < 0) s = &ST[k];
-        if (!s) continue;                       /* more sticks than units */
-        k = (int)(s - ST);
-        if (!s->used || s->vid != u->vid || s->pid != u->pid || strcmp(s->serial, u->serial))
-            { s->nparts = 0; s->what[0] = 0; }  /* a different stick on this unit */
-        s->used = 1;
-        s->dev = i;
-        s->vid = u->vid; s->pid = u->pid;
-        strcpy(s->serial, u->serial);
-        s->status = zzp_msd_init(&s->msd, &B, i);
-        if (s->status != MSD_OK) continue;
-        s->nparts = zzp_msd_parts(&s->msd, s->parts, s->what, sizeof(s->what));
+        r = zzp_msd_init_lun(&tmp, &B, i, -1);  /* the first slot with a card */
+        if (r == MSD_OK && tmp.max_lun) {
+            other_slots(i, tmp.max_lun, 0);     /* every slot with a card, each to the unit it had */
+            if (!slot_taken(i, tmp.lun)) slot_found(i, tmp.lun, &tmp, r);
+        } else
+            slot_found(i, r == MSD_OK ? tmp.lun : -1, &tmp, r);
     }
     for (k = 0; k < ZZD_UNITS; k++) {
         struct stick *s = &ST[k];
         if (!s->used) continue;
         if (s->dev < 0 || s->status != MSD_OK) { zzd_set_media(k, NULL); continue; }
+        s->nparts = 0; s->what[0] = 0;          /* read the partitions again */
         stick_mount(k);
     }
 }
@@ -400,29 +450,39 @@ static void sticks_after_scan(void)
 /* every 1.5 s: a card pulled from a reader (or a removable medium) that stays
  * plugged in, or put in, or swapped. USB says nothing of it; TEST UNIT READY
  * does. Gone: the unit has no medium, so the filesystem sees a disk change
- * (as with a floppy) and a different card is never taken for the old one. */
+ * (as with a floppy) and a different card is never taken for the old one.
+ * Each slot with a card has a unit of its own; a reader with none keeps one. */
 static void cards_check(void)
 {
-    int k, r;
+    int k, j, r, others, lun;
+    for (k = 0; k < ZZD_UNITS; k++) {
+        struct stick *s = &ST[k];
+        if (!s->used || s->dev < 0 || s->status != MSD_OK) continue;
+        if (!s->msd.removable && !s->msd.max_lun) continue;
+        r = zzp_msd_check(&s->msd);
+        if (r != MSD_NOMEDIA && r != MSD_CHANGED) continue;
+        zzd_set_media(k, NULL);
+        s->nparts = 0; s->what[0] = 0;
+        lun = s->slot;
+        sprintf(mountmsg, "unit %d: the card was %s", k, r == MSD_NOMEDIA ? "taken out" : "changed");
+        if (r == MSD_CHANGED && zzp_msd_init_lun(&s->msd, &B, s->dev, lun) == MSD_OK) { stick_mount(k); continue; }
+        for (j = others = 0; j < ZZD_UNITS; j++)
+            if (j != k && ST[j].used && ST[j].dev == s->dev) others = 1;
+        if (others) s->dev = -1;                /* the slot's unit is free again (kept for the same card) */
+        else { s->status = MSD_NOMEDIA; s->slot = -1; }   /* the reader's last card: it keeps a unit, empty */
+    }
+    /* a card put into a slot: for every storage device still here */
     for (k = 0; k < ZZD_UNITS; k++) {
         struct stick *s = &ST[k];
         if (!s->used || s->dev < 0) continue;
-        if (s->status == MSD_OK) {
-            if (!s->msd.removable && !s->msd.max_lun) continue;
-            r = zzp_msd_check(&s->msd);
-            if (r != MSD_NOMEDIA && r != MSD_CHANGED) continue;
-            zzd_set_media(k, NULL);
-            s->status = MSD_NOMEDIA;
-            s->nparts = 0; s->what[0] = 0;
-            sprintf(mountmsg, "unit %d: the card was %s", k, r == MSD_NOMEDIA ? "taken out" : "changed");
-            if (r == MSD_NOMEDIA) continue;     /* changed: read the new one now */
-        } else if (s->status != MSD_NOMEDIA)
-            continue;                           /* not answering properly: left to a replug */
-        s->status = zzp_msd_init(&s->msd, &B, s->dev);
-        if (s->status == MSD_OK) stick_mount(k);
+        if (s->status == MSD_OK && !s->msd.max_lun) continue;   /* a stick: nothing more to find */
+        if (s->status != MSD_OK && s->status != MSD_NOMEDIA) continue;   /* not answering: left to a replug */
+        for (j = 0; j < k; j++)                 /* each device once */
+            if (ST[j].used && ST[j].dev == s->dev) break;
+        if (j < k) continue;
+        other_slots(s->dev, s->msd.max_lun, 1);
     }
 }
-
 static void write_sticks(FILE *f)
 {
     int k, j;
@@ -1294,6 +1354,7 @@ int zzp_daemon(struct zzp_mailbox *mb, struct zzp_a314link *al, struct zzp_a314 
             if (since_root >= ROOT_CHECK_MS) {
                 since_root = 0;
                 if (++env_ticks >= 4) { env_ticks = 0; write_env(); }   /* the counters, every 2 s */
+                if (device_ok && ++card_ticks >= 3) { card_ticks = 0; cards_check(); }   /* cards in readers, every 1.5 s */
                 if (!A3 && ++a3_ticks >= 10) {  /* a314.device turned up since START? */
                     a3_ticks = 0;
                     if (try_a314(&a3mask)) rescan_wanted = 1;
@@ -1302,7 +1363,6 @@ int zzp_daemon(struct zzp_mailbox *mb, struct zzp_a314link *al, struct zzp_a314 
                     struct zzp_transport *t = B.root[k].t;
                     speed = 0;
                     r = t->root_check(t->ctx, &speed);
-                if (device_ok && ++card_ticks >= 3) { card_ticks = 0; cards_check(); }   /* cards in readers, every 1.5 s */
                     if (r == XS_STALE) { if (t->requery) t->requery(t->ctx); rescan_wanted = 1; }
                     else if ((r == XS_OK) != root_on[k]) { root_on[k] = r == XS_OK; rescan_wanted = 1; }
                 }
