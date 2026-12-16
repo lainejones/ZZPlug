@@ -35,7 +35,8 @@ static int scan_ticks[WIFI_MAX];        /* ticks since the scan started */
 
 #define TICKS_SCAN  500                 /* give up on a scan after 10 s (20 ms ticks) */
 #define TICKS_STEP  500                 /* the join's answer, and the key exchange: 10 s each */
-#define TICKS_RETRY 1500                /* try again 30 s after a failure or a drop */
+#define TICKS_HELD  25                  /* joined this long (half a second): send the DHCP request kept meanwhile */
+#define TICKS_HOLDS 1500                /* joined for 30 s: the connection holds */
 #define TICKS_IDLE  5                   /* joined: look for frames every 100 ms */
 #define POLLS_TICK  8                   /* reads per tick at most, while something is waiting */
 
@@ -47,6 +48,7 @@ static int nnets;
 static int try_net[WIFI_MAX];           /* which saved network is being tried */
 static int link_ticks[WIFI_MAX];        /* ticks in the present link state */
 static int last_link[WIFI_MAX];
+static int drops[WIFI_MAX];             /* times the network dropped us since the connection last held */
 static char joined[WIFI_MAX][33];       /* the name of the network joined (or being joined) */
 
 static int hexv(char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1; }
@@ -180,7 +182,7 @@ void zzw_after_scan(struct zzp_bus *b)
     uint32_t fwlen = 0;
     int i, loaded = 0;
     NW = 0;
-    for (i = 0; i < WIFI_MAX; i++) { scan_ticks[i] = 0; try_net[i] = 0; link_ticks[i] = 0; last_link[i] = LINK_DOWN; joined[i][0] = 0; }
+    for (i = 0; i < WIFI_MAX; i++) { scan_ticks[i] = 0; try_net[i] = 0; link_ticks[i] = 0; last_link[i] = LINK_DOWN; drops[i] = 0; joined[i][0] = 0; }
     for (i = 0; i < b->ndev && NW < WIFI_MAX; i++) {
         struct zzp_dev *u = &b->dev[i];
         if (!u->used || !u->ok || zzp_wifi_find(u) < 0) continue;
@@ -206,8 +208,15 @@ void zzw_tick(void)
         int busy;
         if (w->state != WIFI_RUNNING || !rxbuf) continue;
         if (k == 0) wifidev_set_link(w->link == LINK_UP);
-        if (w->link != last_link[k]) { last_link[k] = w->link; link_ticks[k] = 0; }
-        else link_ticks[k]++;
+        if (w->link != last_link[k]) {
+            if (w->link == LINK_DOWN) drops[k]++;
+            last_link[k] = w->link;
+            link_ticks[k] = 0;
+        } else link_ticks[k]++;
+        if (w->link == LINK_UP) {
+            if (k == 0 && link_ticks[k] == TICKS_HELD) wifidev_send_held();
+            if (link_ticks[k] == TICKS_HOLDS) drops[k] = 0;
+        }
         busy = w->scanning || w->link == LINK_SCANNING || w->link == LINK_JOINING || w->link == LINK_KEYS;
         if (busy || (w->link == LINK_UP && (wifidev_in_use() || link_ticks[k] % TICKS_IDLE == 0)))
             for (n = 0; n < POLLS_TICK; n++)
@@ -232,7 +241,7 @@ void zzw_tick(void)
             try_net[k]++;
             join_next(k);
         } else if ((w->link == LINK_FAILED || w->link == LINK_DOWN) && nnets &&
-                   (link_ticks[k] >= TICKS_RETRY || (w->link_why && strstr(w->link_why, "no beacon") && link_ticks[k] >= 100))) {
+                   (link_ticks[k] >= zzp_wifi_retry_ticks(w->link, drops[k]) || (w->link_why && strstr(w->link_why, "no beacon") && link_ticks[k] >= 100))) {
             try_net[k] = 0;
             join_next(k);
         }

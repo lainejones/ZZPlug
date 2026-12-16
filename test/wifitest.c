@@ -741,6 +741,26 @@ static void test_join(struct zzp_wifi *w)
     free(buf);
 }
 
+/* the DHCP request kept while not joined, and how soon a dropped connection is tried again */
+static void test_boot(void)
+{
+    uint8_t p[300];
+    memset(p, 0, sizeof(p));
+    p[0] = 0x45; p[9] = 17; p[21] = 68; p[23] = 67;
+    CHECK(zzp_wifi_is_dhcp(0x0800, p, 300), "a DHCP request was not seen");
+    CHECK(!zzp_wifi_is_dhcp(0x0806, p, 300), "ARP taken for DHCP");
+    CHECK(!zzp_wifi_is_dhcp(0x0800, p, 27), "a short packet taken for DHCP");
+    p[7] = 1; CHECK(!zzp_wifi_is_dhcp(0x0800, p, 300), "a later fragment taken for DHCP"); p[7] = 0;
+    p[9] = 6; CHECK(!zzp_wifi_is_dhcp(0x0800, p, 300), "TCP taken for DHCP"); p[9] = 17;
+    p[21] = 67; p[23] = 68; CHECK(!zzp_wifi_is_dhcp(0x0800, p, 300), "a DHCP answer taken for a request");
+    p[21] = 0; p[23] = 0; p[0] = 0x46; p[25] = 68; p[27] = 67;
+    CHECK(zzp_wifi_is_dhcp(0x0800, p, 300), "a DHCP request behind IP options was not seen");
+    p[0] = 0x4f; CHECK(!zzp_wifi_is_dhcp(0x0800, p, 40), "a header longer than the packet was read");
+    CHECK(zzp_wifi_retry_ticks(LINK_DOWN, 1) == 100 && zzp_wifi_retry_ticks(LINK_DOWN, 3) == 100, "the first drops wait too long");
+    CHECK(zzp_wifi_retry_ticks(LINK_DOWN, 4) == 1500, "a network that keeps dropping us is tried all the time");
+    CHECK(zzp_wifi_retry_ticks(LINK_FAILED, 1) == 1500, "a failed join is tried again at once");
+}
+
 static void test_handshake(void)
 {
     struct zzp_aes ae;
@@ -919,6 +939,7 @@ int main(void)
         rxq_head = rxq_tail = 0;
     }
     test_join(&w);
+    test_boot();
 
     /* no firmware file: the MAC still shows */
     chip_reset(2);

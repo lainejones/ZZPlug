@@ -208,7 +208,7 @@ ZZPlug WIFI JOIN       try to join a saved network now
 **The network side:** the adapter is `zzwifi.device`, unit 0, an
 Ethernet-style SANA-II device, for PrismNet, Roadshow or another TCP/IP
 stack. Until ZZPlug has joined, frames sent to it are dropped, as with an
-unplugged cable. Tested with PrismNet (DHCP at boot) and Roadshow on an
+unplugged cable; only the last DHCP request is kept, and sent once joined. Tested with PrismNet (DHCP at boot) and Roadshow on an
 A4000. To have it at boot with DHCP under PrismNet:
 
 1. Start ZZPlug **before** the network stack in `S:User-Startup`, and wait

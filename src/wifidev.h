@@ -21,6 +21,7 @@ void  wifidev_service(void);            /* send the queued writes */
 void  wifidev_rx(const uint8_t *eth, uint32_t len);    /* a frame from the air, as Ethernet */
 void  wifidev_status(char *line);       /* one line for LIST VERBOSE */
 void  wifidev_set_link(int up);         /* joined or not: while not, writes are dropped at once */
+void  wifidev_send_held(void);          /* joined: the DHCP request a stack wrote too early */
 int   wifidev_log(int i, char *line);   /* the i-th of the last frames, 0 = none */
 void  wifidev_note_out(const uint8_t *dst, uint16_t type, const uint8_t *pl, uint32_t len);   /* log a frame we sent */
 

@@ -193,6 +193,8 @@ void zzp_wifi_join_due(struct zzp_wifi *w);
  * Made an 802.11 data frame to the AP, encrypted once the keys are in. */
 int  zzp_wifi_send(struct zzp_wifi *w, const uint8_t dst[6], uint16_t ethertype, const uint8_t *data, uint32_t len);
 const char *zzp_wifi_link_name(int link);
+int  zzp_wifi_is_dhcp(uint16_t ethertype, const uint8_t *p, uint32_t len);   /* a DHCP request? */
+int  zzp_wifi_retry_ticks(int link, int drops);  /* 20 ms ticks until the next join */
 /* "WPA2-PSK", "WPA2/WPA3", "open", ... */
 void zzp_wifi_sec_text(uint8_t sec, char *out);
 

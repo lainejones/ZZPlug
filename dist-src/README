@@ -83,7 +83,8 @@ SANA-II device. To have it at boot with DHCP (PrismNet):
   - give PrismNet more than START's 10 seconds to come up: with a second
     interface it can need about that long at boot.
 The address comes a few seconds after ZZPlug joins. Until then frames to the
-WiFi are dropped, as on an unplugged cable. With Roadshow, or by hand:
+WiFi are dropped, as on an unplugged cable; only the last DHCP request is
+kept, and sent once joined. With Roadshow, or by hand:
   PrismNet:  NetCtl IFUP wifi0 DEVICE=zzwifi.device ADDRESS=a.b.c.d NETMASK=...
   Roadshow:  AddNetInterface <a file with device=zzwifi.device and the address>
 

@@ -18,9 +18,18 @@ with `tools/wloss.c` + `tools/wloss.py`, numbered UDP packets):
   check did not count the MIC) stopped the adapter sending until a reboot; a new join
   did not help. Such frames now get 8 zero bytes after the payload.
 - Left: about 1% lost, in runs of 2-4 packets, any size.
-- DHCP at boot is slow (70 s after PrismNet starts) because the first tries go
-  out before the WiFi has joined and are dropped; PrismNet is not told when
-  it joins, so it waits for its next try (up to 60 s later).
+
+**Slow address at boot, 2026-12-16: fixed** (A4000: 60 s after a reboot twice,
+107-108 s before; the WiFi joins at about 47 s). A stack's first DHCP requests
+go out before the WiFi has joined and were dropped, and by then its next try
+can be a minute away.
+- zzwifi.device keeps the last DHCP request written while not joined, and sends
+  it half a second after the join (`wifidev_send_held`). Works with any stack;
+  no new SANA-II event.
+- The access point often drops the first join after a boot (why is not known).
+  ZZPlug waited 30 s before the next join; now 2 s for the first three drops,
+  then 30 s, until a connection has held for 30 s (`zzp_wifi_retry_ticks`).
+- PrismNet (after 1.0.19) repeats an unanswered request every 8 s at most.
 
 **DHCP over WiFi at boot, 2026-12-14: works on the A4000 (PrismNet).** User-Startup
 starts ZZPlug before the stack and waits (`ZZPlug WAIT=20`: until ZZPlug answers,

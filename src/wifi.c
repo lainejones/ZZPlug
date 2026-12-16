@@ -684,6 +684,24 @@ void zzp_wifi_sec_text(uint8_t sec, char *out)
 }
 
 
+/* an IPv4 packet that asks a DHCP server for an address (UDP from port 68 to 67)? */
+int zzp_wifi_is_dhcp(uint16_t ethertype, const uint8_t *p, uint32_t len)
+{
+    uint32_t hl;
+    if (ethertype != 0x0800 || len < 28 || (p[0] >> 4) != 4) return 0;
+    hl = (uint32_t)(p[0] & 15) * 4;
+    if (hl < 20 || len < hl + 8 || p[9] != 17 || (p[6] & 0x1f) || p[7]) return 0;
+    return p[hl] == 0 && p[hl + 1] == 68 && p[hl + 2] == 0 && p[hl + 3] == 67;
+}
+
+/* Ticks (20 ms) to wait before joining again: the network dropped us (drops =
+ * how often since the connection last held), or the join failed. The first join
+ * after a boot is often dropped at once, and the next one holds. */
+int zzp_wifi_retry_ticks(int link, int drops)
+{
+    return link == LINK_DOWN && drops <= 3 ? 100 : 1500;
+}
+
 /* ---- joining ---------------------------------------------------------------------- */
 
 const char *zzp_wifi_link_name(int link)

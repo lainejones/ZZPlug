@@ -29,6 +29,7 @@
 #include <stdio.h>
 #include "sana2.h"
 #include "transport.h"
+#include "wifi.h"
 #include "wifidev.h"
 
 #define WIFI_MTU 1500
@@ -50,6 +51,13 @@ static int mcref[MAXMC];
 static struct Sana2DeviceStats stats;
 static ULONG tx_dropped, rx_unwanted;
 static uint8_t txbuf[14 + WIFI_MTU + 8];
+
+/* The last DHCP request a stack wrote while the WiFi was not joined. At boot the
+ * stack asks before the join is through, and by then it may wait a minute
+ * before it asks again: this one is sent for it once joined. */
+#define HELDMAX 600
+static uint8_t held[HELDMAX];
+static volatile ULONG heldlen;          /* 0 = none */
 
 /* the last frames each way, for LIST VERBOSE: what they were, in short */
 #define NLOG 10
@@ -129,6 +137,21 @@ static void flush_list(struct MinList *l, BYTE err, ULONG werr)
         fail_req(io, err, werr);
         ReplyMsg(&io->ios2_Req.io_Message);
     }
+}
+
+/* keep a broadcast written while not joined if it is a DHCP request (in the caller's task); 1 = kept */
+static int hold(struct opener *o, struct IOSana2Req *io)
+{
+    static const uint8_t bcast[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
+    ULONG len = io->ios2_DataLength;
+    int kept = 0;
+    if (io->ios2_PacketType != 0x0800 || len > HELDMAX || (io->ios2_Req.io_Flags & SANA2IOF_RAW)) return 0;
+    if (io->ios2_Req.io_Command != S2_BROADCAST && memcmp(io->ios2_DstAddr, bcast, 6)) return 0;
+    Forbid();
+    heldlen = 0;
+    if (callcopy(o->copyfrom, held, io->ios2_Data, len) && zzp_wifi_is_dhcp(0x0800, held, len)) { heldlen = len; kept = 1; }
+    Permit();
+    return kept;
 }
 
 /* S2_ONEVENT requests waiting for one of these events */
@@ -235,8 +258,7 @@ static void d_beginio(struct IOSana2Req *io __asm("a1"), struct Device *d __asm(
         if (io->ios2_Req.io_Command == S2_MULTICAST && !(io->ios2_DstAddr[0] & 1)) { fail_req(io, S2ERR_BAD_ADDRESS, S2WERR_BAD_MULTICAST); break; }
         if (!linkup) {                          /* not joined: dropped here and now, as on an unplugged
                                                  * cable; a stack starting at boot waits for nothing */
-            tx_dropped++;
-            stats.Overruns++;
+            if (!hold(o, io)) { tx_dropped++; stats.Overruns++; }
             break;
         }
         io->ios2_Req.io_Flags &= ~IOF_QUICK;
@@ -264,6 +286,7 @@ static void d_beginio(struct IOSana2Req *io __asm("a1"), struct Device *d __asm(
             struct opener *p;
             online = 0;
             Forbid();
+            heldlen = 0;
             for (p = (struct opener *)openers.mlh_Head; p->node.mln_Succ; p = (struct opener *)p->node.mln_Succ)
                 flush_list(&p->readq, S2ERR_OUTOFSERVICE, S2WERR_UNIT_OFFLINE);
             flush_list(&orphanq, S2ERR_OUTOFSERVICE, S2WERR_UNIT_OFFLINE);
@@ -389,6 +412,7 @@ int wifidev_open(void)
                               (APTR)d_beginio, (APTR)d_abortio, (APTR)-1 };
     list_init(&openers); list_init(&orphanq); list_init(&eventq);
     online = configured = exclusive = promisc = 0;
+    heldlen = 0;
     memset(mcref, 0, sizeof(mcref));
     memset(&stats, 0, sizeof(stats));
     if (!(port = CreateMsgPort())) return 0;
@@ -402,7 +426,7 @@ int wifidev_open(void)
     dev->dd_Library.lib_Flags = LIBF_SUMUSED | LIBF_CHANGED;
     dev->dd_Library.lib_Version = 0;
     dev->dd_Library.lib_Revision = 1;
-    dev->dd_Library.lib_IdString = (APTR)"zzwifi.device 0.1 (14.12.2026) ZZPlug WiFi";
+    dev->dd_Library.lib_IdString = (APTR)"zzwifi.device 0.2 (16.12.2026) ZZPlug WiFi";
     AddDevice(dev);
     return 1;
 }
@@ -469,7 +493,10 @@ void wifidev_service(void)
             note(1, dst, NULL, type, txbuf, len);
             r = zzw_dev_send(dst, type, txbuf, len);
         }
-        if (r == XS_OK) stats.PacketsSent++;
+        if (r == XS_OK) {
+            stats.PacketsSent++;
+            if (heldlen && !(io->ios2_Req.io_Flags & SANA2IOF_RAW) && zzp_wifi_is_dhcp(type, txbuf, len)) heldlen = 0;   /* asked again itself */
+        }
         else if (r == XS_OFFLINE) { tx_dropped++; stats.Overruns++; }   /* not joined: as on an unplugged cable */
         else { fail_req(io, S2ERR_TX_FAILURE, S2WERR_GENERIC_ERROR); event(S2EVENT_TX | S2EVENT_ERROR); }
     done:
@@ -543,6 +570,20 @@ void wifidev_note_out(const uint8_t *dst, uint16_t type, const uint8_t *pl, uint
 void wifidev_set_link(int up)
 {
     linkup = up;
+}
+
+void wifidev_send_held(void)
+{
+    static const uint8_t bcast[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
+    ULONG len;
+    Forbid();
+    if ((len = heldlen) != 0) memcpy(txbuf, held, len);
+    heldlen = 0;
+    Permit();
+    if (!len || !online) return;
+    note(1, bcast, NULL, 0x0800, txbuf, len);
+    if (zzw_dev_send(bcast, 0x0800, txbuf, len) == XS_OK) stats.PacketsSent++;
+    else { tx_dropped++; stats.Overruns++; }
 }
 
 int wifidev_log(int i, char *line)
