@@ -278,8 +278,9 @@ Roadshow:  AddNetInterface <a file with device=zzwifi.device and the address>
   Other Realtek chips (RTL8188EU, RTL8192CU, ...) and other makes need drivers
   of their own. WPA2-PSK only (and open networks, untested): not WPA3-only,
   WPA2-Enterprise or WEP. Frames the access point bundles together (A-MSDU)
-  are dropped; ordinary traffic doesn't use them. Tested on the ZZ9000's port
-  only, not through an A314.
+  are dropped; ordinary traffic doesn't use them. Through an A314 it
+  needs a newer USB bridge on the Pi than A314 1.3's; with an older one
+  ZZPlug says so and the WiFi stays off.
 
 ## A device that doesn't work yet
 

@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 Laine Jones
 """Runs the real Pi side of the A314 USB bridge (upstream/usbbridge.py and
-upstream/a314d.py, unchanged) for ZZPlug's host test, with a pretend pyusb
+upstream/a314d.py, unchanged; or bulkpoll/usbbridge.py, the same with the bulk
+poll and the device reset for WiFi: ZZP_BRIDGE=upstream picks the first) for ZZPlug's host test, with a pretend pyusb
 (fakeusb/) in place of libusb.
 
     python3 -I run_bridge.py -ondemand FD CTL LOG
@@ -19,7 +20,8 @@ import sys
 import threading
 
 here = os.path.dirname(os.path.abspath(__file__))
-sys.path[0:0] = [os.path.join(here, 'fakeusb'), os.path.join(here, 'upstream')]
+side = os.environ.get('ZZP_BRIDGE', 'bulkpoll')      # bulkpoll = with the bulk poll; upstream = A314 1.3's
+sys.path[0:0] = [os.path.join(here, 'fakeusb')] + ([os.path.join(here, side)] if side != 'upstream' else []) + [os.path.join(here, 'upstream')]
 
 ctl_fd, logpath = int(sys.argv[3]), sys.argv[4]
 del sys.argv[3:]                                    # a314d.py looks only for -ondemand FD
@@ -46,6 +48,8 @@ def control():
         cmd, _, arg = line.strip().partition(' ')
         if cmd == 'report':
             devices['mouse'].reports.put(bytes.fromhex(arg))
+        elif cmd == 'bulkin':                        # data waiting on the flash drive's bulk IN, N bytes
+            devices['flash'].data_in = bytes(i * 5 & 0xff for i in range(int(arg)))
         elif cmd == 'unplug':
             with usb.core.LOCK:
                 usb.core.PLUGGED.remove(devices[arg])
@@ -54,9 +58,9 @@ def control():
                 usb.core.PLUGGED.append(devices[arg])
         elif cmd == 'state':
             d = devices[arg]
-            f.write('configured=%s claimed=%s kernel=%s requests=%s halts=%s\n' % (
+            f.write('configured=%s claimed=%s kernel=%s requests=%s halts=%s resets=%d\n' % (
                 d.configured, sorted(d.claimed), sorted(d.kernel),
-                ','.join('%02x/%02x/%x/%x' % r for r in d.requests), ','.join('%02x' % h for h in d.halts_cleared)))
+                ','.join('%02x/%02x/%x/%x' % r for r in d.requests), ','.join('%02x' % h for h in d.halts_cleared), d.resets))
             f.flush()
             continue
         f.write('ok\n')

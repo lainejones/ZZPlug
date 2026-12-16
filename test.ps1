@@ -8,7 +8,7 @@ $wslRoot = ($PSScriptRoot -replace '^([A-Za-z]):', { '/mnt/' + $_.Groups[1].Valu
 $cc = "gcc -O2 -Wall -Wextra -Wno-unused-parameter"
 wsl -e bash -lc "cd '$wslRoot' && mkdir -p build && $cc -o build/simtest test/simtest.c test/sim.c src/core.c src/hid.c src/msd.c src/hidrep.c && ./build/simtest"
 $sim = $LASTEXITCODE
-wsl -e bash -lc "cd '$wslRoot' && $cc -o build/a314test test/a314test.c test/sim.c src/core.c src/msd.c src/report.c src/a314usb.c && ./build/a314test"
+wsl -e bash -lc "cd '$wslRoot' && $cc -o build/a314test test/a314test.c test/sim.c src/core.c src/msd.c src/report.c src/a314usb.c && ./build/a314test && echo '=== and with A314 1.3''s own bridge' && ZZP_BRIDGE=upstream ./build/a314test"
 $a314 = $LASTEXITCODE
 wsl -e bash -lc "cd '$wslRoot' && $cc -o build/wifitest test/wifitest.c src/wifi.c src/wpa.c src/core.c && ./build/wifitest"
 $wifi = $LASTEXITCODE

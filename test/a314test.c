@@ -294,6 +294,10 @@ int main(void)
     ctl("state mouse", st, sizeof(st));
     CHECK(strstr(st, "configured=1") && strstr(st, "claimed=[0]") && strstr(st, "kernel=[]"),
           "on the Pi: the mouse configured, claimed from its Linux driver");
+    if (getenv("ZZP_BRIDGE") && !strcmp(getenv("ZZP_BRIDGE"), "upstream"))
+        CHECK(strstr(st, "resets=0") != NULL, "A314 1.3's bridge does not reset the device");
+    else
+        CHECK(strstr(st, "resets=") && !strstr(st, "resets=0"), "a port reset resets the device itself, before it is configured");
     printf("  %u transfers; Pi read A314 memory %d times, wrote it %d times\n", (unsigned)B.xfers, P.memreads, P.memwrites);
     {
         FILE *f = fopen("build/a314-list.txt", "w");
@@ -335,6 +339,36 @@ int main(void)
     CHECK(r == MSD_OK && !memcmp(blk, back, sizeof(blk)), "16 KB written and read back the same");
     r = zzp_msd_read(&msd, 2047, 1, back);
     CHECK(r == MSD_OK && back[2] == 0x07 && back[3] == 0xff, "the last block");
+
+    printf("[looking for bulk data without waiting (WiFi)]\n");
+    {
+        struct zzp_xfer x;
+        static uint8_t big[9216];
+        uint32_t t0, ms;
+        int old = getenv("ZZP_BRIDGE") && !strcmp(getenv("ZZP_BRIDGE"), "upstream"), k;
+        memset(&x, 0, sizeof(x));
+        x.type = XT_BULK; x.addr = B.dev[flash].addr; x.ep = 1; x.dir_in = 1; x.maxpkt = 512;
+        x.timeout_ms = 2; x.flags = XF_POLL; x.data = big; x.len = sizeof(big);
+        t0 = now_ms();
+        r = TA.xfer(TA.ctx, &x);
+        ms = now_ms() - t0;
+        if (old) CHECK(r == XS_UNSUPPORTED && ms < 100 && !TA.can_poll(TA.ctx), "A314 1.3's bridge: refused at once, not 5 s of waiting");
+        else {
+            CHECK(r == XS_NAK && ms < 200 && TA.can_poll(TA.ctx), "nothing there: NAK, and quickly");
+            printf("  %lu ms\n", (unsigned long)ms);
+            for (k = 0; k < 3; k++) {
+                static const uint32_t len[3] = { 1000, 8192, 9100 };    /* short, whole pieces, r8712u's most */
+                char c[32], what[80];
+                sprintf(c, "bulkin %lu", (unsigned long)len[k]);
+                ctl(c, NULL, 0);
+                memset(big, 0, sizeof(big));
+                r = TA.xfer(TA.ctx, &x);
+                for (i = 0, ok = 1; i < (int)len[k]; i++) if (big[i] != (uint8_t)(i * 5)) ok = 0;
+                sprintf(what, "%lu bytes waiting: all of them", (unsigned long)len[k]);
+                CHECK(r == XS_OK && x.actual == len[k] && ok, what);
+            }
+        }
+    }
 
     printf("[unplugging and plugging on the Pi]\n");
     CHECK(periodic(hub, PO_ARM, 0x81, 1) == XS_OK, "the bridge hub's status endpoint armed");

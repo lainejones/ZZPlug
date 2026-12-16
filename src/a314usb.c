@@ -97,6 +97,7 @@ int a3_connect(struct zzp_a314 *a, int wait)
         return 0;
     }
     a->connected = 1;
+    a->hub_bcd = 0;
     memset(a->slot, 0, sizeof(a->slot));
     a->why[0] = 0;
     if (wait) a->l->delay_ms(a->l->ctx, A3_CONNECT_WAIT_MS);
@@ -222,6 +223,8 @@ static int control(struct zzp_a314 *a, struct zzp_xfer *x)
         if (n > wlen) n = wlen;
         if (n > x->len) n = x->len;
         if (n && x->data) a->l->mem_read(a->l->ctx, x->data, a->buf, n);
+        if (x->addr == 1 && x->setup[0] == 0x80 && x->setup[1] == 6 && value == 0x0100 && n >= 14 && x->data)
+            a->hub_bcd = (uint16_t)(x->data[12] | (x->data[13] << 8));  /* which bridge is this? */
     } else if (n > wlen)
         n = wlen;
     x->actual = n;
@@ -234,7 +237,10 @@ static int bulk(struct zzp_a314 *a, struct zzp_xfer *x)
     struct reply rp;
     uint32_t piece, off = 0, n, got, id, wait;
     uint8_t ep = (uint8_t)((x->ep & 0x0f) | (x->dir_in ? 0x80 : 0));
-    int r;
+    int r, poll = x->dir_in && (x->flags & XF_POLL);
+
+    /* an older bridge waits 5 s for data, and everything else waits with it */
+    if (poll && a->hub_bcd < A3_BCD_POLL) return XS_UNSUPPORTED;
 
     /* whole packets that fit the buffer, so only the last piece is short */
     piece = A3_BUFSIZE;
@@ -249,7 +255,7 @@ static int bulk(struct zzp_a314 *a, struct zzp_xfer *x)
         m[0] = A3_BULK_REQ;
         m[1] = x->addr;
         m[2] = ep;
-        m[3] = 0;
+        m[3] = poll ? A3_BULK_POLL : 0;
         put16(m + 4, x->maxpkt);
         put16(m + 6, n);
         put32(m + 8, a->buf);
@@ -258,6 +264,7 @@ static int bulk(struct zzp_a314 *a, struct zzp_xfer *x)
         r = await(a, A3_BULK_RES, id, wait, &rp);
         if (r != XS_OK) return r;
         r = map_status(rp.status);
+        if (poll && rp.status == A3_ST_NAK) return off ? XS_OK : XS_NAK;    /* the data ended with the last piece */
         if (r != XS_OK) { x->actual = off; return r; }
         got = rp.actual;
         if (got > n) got = n;
@@ -422,6 +429,8 @@ static void a3_delay(void *ctx, int ms)
     a->l->delay_ms(a->l->ctx, ms);
 }
 
+static int a3_can_poll(void *ctx) { return ((struct zzp_a314 *)ctx)->hub_bcd >= A3_BCD_POLL; }
+
 static const char *a3_why(void *ctx)
 {
     struct zzp_a314 *a = (struct zzp_a314 *)ctx;
@@ -441,5 +450,6 @@ void a3_transport(struct zzp_a314 *a, struct zzp_transport *t)
     t->root_reset = a3_root_reset;
     t->delay_ms = a3_delay;
     t->periodic = a3_periodic;
+    t->can_poll = a3_can_poll;
     t->why = a3_why;
 }

@@ -37,6 +37,9 @@
 #define A3_INT_RES     10
 #define A3_ABORT_REQ   13
 
+#define A3_BULK_POLL   0x01         /* a bulk request's flag: IN, only look whether there is data */
+#define A3_BCD_POLL    0x0101       /* the bridge's hub says this bcdDevice (or more) when it knows the flag */
+
 #define A3_ST_OK       0
 #define A3_ST_STALL    1
 #define A3_ST_NAK      2            /* NAK timeout */
@@ -76,6 +79,7 @@ struct zzp_a314 {
     int      connect_err;           /* the last A314_CONNECT_* code, -1 = no A314 memory */
     int      busy;                  /* Poseidon's a314usb.device has the bridge (set by the link's opener) */
     int      retry;                 /* root checks until the next connect attempt */
+    uint16_t hub_bcd;               /* the bridge hub's bcdDevice, from its device descriptor (0 = not read yet) */
     int      connecting;            /* asked, the answer not in yet */
     struct a3_slot slot[A3_SLOTS];
     uint32_t sent, replies, lost, late, connects;

@@ -1062,6 +1062,13 @@ int zzp_wifi_init(struct zzp_wifi *w, struct zzp_bus *b, int dev, const uint8_t 
     find_endpoints(w, &b->dev[dev].ifs[fi]);
     if (!w->ep_in || !w->ep_vo) { w->step = "its endpoints are not the expected ones"; return w->state; }
     if (!w->mps) w->mps = 512;
+    {
+        struct zzp_transport *t = zzp_transport_of(b, &b->dev[dev]);
+        if (t->can_poll && !t->can_poll(t->ctx)) {
+            w->step = "the USB bridge on the A314's Pi (usbbridge.py) is too old for WiFi";
+            return w->state;
+        }
+    }
     if (!read_mac(w)) return w->state;
     w->state = WIFI_MAC;
     if (!fw || zzp_wifi_fw_check(fw, fwlen)) return w->state;

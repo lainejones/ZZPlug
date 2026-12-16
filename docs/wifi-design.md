@@ -217,7 +217,7 @@ IN in the periodic engine, so the card raises the interrupt instead.
            802.11 <-> Ethernet, EAPOL 4-way)  +  wpa.c (SHA-1, HMAC,
            PBKDF2, PRF, AES-128, key unwrap: portable, test vectors)
           | zzp_control() and bulk xfers through struct zzp_transport
- core.c / mailbox.c (ZZ9000)   [a314usb.c later, untested]
+ core.c / mailbox.c (ZZ9000)   or a314usb.c (A314, see a314-backend.md)
 ```
 
 - **One rule kept:** `wifi.c` and `wpa.c` have no Amiga headers, like

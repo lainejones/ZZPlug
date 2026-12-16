@@ -75,6 +75,17 @@ guru as it opens, so the hardware test waits for new TF firmware. See
 - **Wake-up.** A reply from the Pi signals the daemon (the read port's signal
   is in its `Wait`). The 20 ms tick is the fallback, as on the ZZ9000.
 
+- **WiFi needs a newer bridge.** The bridge handles one request at a time, and
+  a bulk read with nothing to read waits 5 s in A314 1.3, with everything else
+  behind it. Our changed bridge (branch `usb-bulk-poll` of the A314 fork, copied
+  to `test/a314bridge/bulkpoll`) has two additions: a poll flag that answers
+  NAK after a few ms, and a real device reset at a port reset. Without the
+  reset, the adapter refuses its firmware after an Amiga reboot
+  (`waiting for the IMEM check`), because the Pi keeps it powered and it
+  still runs the old one. ZZPlug reads the hub's `bcdDevice`: below 1.01 the
+  WiFi stops with "the USB bridge on the A314's Pi (usbbridge.py) is too old
+  for WiFi"; everything else works as before.
+
 ## When it is used
 
 - ZZPlug uses a314.device only once it is **in memory**: put there by the
@@ -118,6 +129,8 @@ guru as it opens, so the hardware test waits for new TF firmware. See
 | ...interrupt reports | ARM, NAK while nothing has come, a report with its bytes, STOP aborts on the Pi, a report sent while stopped is kept for the next ARM | passes |
 | ...mass storage through the 4 KB buffer | `zzp_msd_init`, 16 KB reads and writes (four pieces each), read back identical, the last block | passes |
 | ...plugging on the Pi | unplug: the hub's status endpoint reports the port, a rescan drops it; plug: reported, found again, data still there | passes |
+| ...looking for bulk data (WiFi) | with the changed bridge: a quick NAK, then 1000, 8192 and 9100 waiting bytes read whole; a port reset resets the device. With A314 1.3's own bridge (`ZZP_BRIDGE=upstream`): refused at once | passes |
+| WiFi on the A4000 (2026-12-16) | DWA-131 on pi4k's USB port: 150 of 150 pings, 1 MB each way identical (76 KB/s in, 58 KB/s out), four reboots in a row with the firmware started again | works; PrismNet does not pick the adapter up at boot yet, because the A314 drivers load after it |
 | ...the bridge going away | disconnect: the mouse goes back to Linux and the buffer is freed; reconnect at the next root check; a killed bridge gives `XS_STALE` (the daemon rescans) and the root says why | passes |
 | ...a connect the Pi doesn't answer | never waited on, checked again at the next root check, then the reason; no new try for 5 s | passes |
 | The Amiga binary | `build.ps1`, amiga-gcc, no warnings | builds |

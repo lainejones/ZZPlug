@@ -8,6 +8,7 @@ import errno as _errno
 import queue
 import struct
 import threading
+import time
 
 
 class USBError(IOError):
@@ -77,6 +78,7 @@ class FakeDevice:
         self.claimed = set()
         self.kernel = {i.bInterfaceNumber for i in cfg}      # every interface starts with a kernel driver
         self.configured = 0
+        self.resets = 0
         self.requests = []                                   # (bmRT, bReq, wValue, wIndex) of class requests
         self.halts_cleared = []
 
@@ -91,6 +93,10 @@ class FakeDevice:
 
     def attach_kernel_driver(self, i):
         self.kernel.add(i)
+
+    def reset(self):
+        self.resets += 1
+        self.configured = 0
 
     def set_configuration(self, v=None):
         self.configured = v
@@ -245,4 +251,5 @@ class Flash(FakeDevice):
         if self.csw is not None:
             c, self.csw = self.csw, None
             return array.array('B', c)
+        time.sleep((timeout or 1000) / 1000.0)               # only NAKs: the read waits its timeout out
         raise USBTimeoutError()

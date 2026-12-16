@@ -292,7 +292,7 @@ static int sim_xfer(void *ctx, struct zzp_xfer *x)
 static int sim_root(void *ctx, int *speed) { (void)ctx; *speed = SPEED_HIGH; return XS_OK; }
 static void sim_delay(void *ctx, int ms) { (void)ctx; (void)ms; C.delays++; }
 
-static struct zzp_transport T = { NULL, "SIM", NULL, 0, 0, sim_xfer, sim_root, sim_root, sim_delay, NULL, NULL, NULL, NULL };
+static struct zzp_transport T = { NULL, "SIM", NULL, 0, 0, sim_xfer, sim_root, sim_root, sim_delay, NULL, NULL, NULL, NULL, NULL };
 
 /* ---- setup ---- */
 
