@@ -22,8 +22,8 @@ proxy directly.
 Plug your devices into the A314's Raspberry Pi; no hub is needed. ZZPlug
 talks to the Pi's USB bridge (the `usbhw` service of A314 1.3) directly, in
 place of Poseidon's `a314usb.device`. A TerribleFire TF4060's Pi has the same
-bridge. Tested so far with a mouse on an A1200's clockport A314 and a card
-reader on an A4000's TF4060.
+bridge. Tested so far with a mouse on an A1200's clockport A314, and a card
+reader and a WiFi adapter on an A4000's TF4060.
 
 ## ZZPlugPrefs
 
@@ -279,8 +279,10 @@ Roadshow:  AddNetInterface <a file with device=zzwifi.device and the address>
   of their own. WPA2-PSK only (and open networks, untested): not WPA3-only,
   WPA2-Enterprise or WEP. Frames the access point bundles together (A-MSDU)
   are dropped; ordinary traffic doesn't use them. Through an A314 it
-  needs a newer USB bridge on the Pi than A314 1.3's; with an older one
-  ZZPlug says so and the WiFi stays off.
+  needs a newer USB bridge on the Pi than A314 1.3's: it comes with ZZPlug, in
+  the `Pi` drawer (`sh install-bridge.sh` on the Pi). With an older one ZZPlug
+  says so and the WiFi stays off. If the A314 drivers load after the network
+  stack, the stack has to wait for zzwifi.device (PrismNet 1.0.21 does).
 
 ## A device that doesn't work yet
 

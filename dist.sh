@@ -33,6 +33,12 @@ cp out/JoyTest out/KeyTest $D/Tools/
 sed "s/@VER@/$VER/" dist-src/Install_ZZPlug > $D/Install_ZZPlug
 sed "s/@VER@/$VER/" dist-src/README > $D/README
 cp LICENSE              $D/
+# the Pi's USB bridge with what WiFi needs (the copy the host test runs)
+mkdir -p $D/Pi
+for f in usbbridge.py usb_protocol.py; do tr -d '\r' < test/a314bridge/bulkpoll/$f > $D/Pi/$f; done
+tr -d '\r' < dist-src/Pi/install-bridge.sh > $D/Pi/install-bridge.sh
+tr -d '\r' < dist-src/Pi/README > $D/Pi/README
+cp test/a314bridge/upstream/LICENSE-CC0 $D/Pi/
 cp firmware/rtl8712u.bin firmware/LICENCE.rtlwifi-firmware.txt $D/Devs/ZZPlug/
 
 # icons: the committed .info files, copied as they are

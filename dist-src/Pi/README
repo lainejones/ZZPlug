@@ -1,0 +1,20 @@
+The USB bridge for WiFi through an A314
+=======================================
+
+ZZPlug can drive a USB WiFi adapter that is plugged into the Raspberry Pi of
+an A314 or a TF4060. It needs a newer USB bridge on the Pi than A314 1.3's:
+that one waits up to 5 seconds for data while everything else stands still,
+and it can't reset the adapter when the Amiga reboots. Mice, keyboards,
+sticks and card readers don't need this.
+
+Copy this drawer to the Pi (through PI0:, or with scp) and run there:
+
+  sh install-bridge.sh
+
+It keeps the old files; "sh install-bridge.sh restore" puts them back. An
+update of the A314 software may replace the bridge with its own: ZZPlug then
+says that it is too old for WiFi. Run the script again.
+
+usbbridge.py and usb_protocol.py are the A314 project's
+(https://github.com/niklasekstrom/a314, CC0, see LICENSE-CC0) with these two
+changes, which are CC0 as well.

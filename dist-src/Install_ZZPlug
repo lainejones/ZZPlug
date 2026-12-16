@@ -134,6 +134,7 @@
 (run (cat "Protect >NIL: \"" (tackon toolsdir "KeyTest") "\" +rwed"))
 (copyfiles (source "README") (dest toolsdir) (nogauge) (infos))
 (copyfiles (source "LICENSE") (dest toolsdir) (nogauge))
+(copyfiles (source "Pi") (dest (tackon toolsdir "Pi")) (all) (nogauge))     ; the A314 Pi's USB bridge for WiFi
 (textfile (dest "ENVARC:ZZPlug.toolsdir") (append toolsdir))
 (textfile (dest "ENV:ZZPlug.toolsdir") (append toolsdir))     ; for a second run before a reboot
 (complete 75)
@@ -167,5 +168,6 @@
          "With ZZ9000 firmware older than 3.0, a hub that was plugged in when the "
          "Amiga was switched on is found only after you unplug it and plug it in "
          "again.\n\n"
-         "On an A314, the Pi needs the usbhw service (A314 1.3 or newer).")
+         "On an A314, the Pi needs the usbhw service (A314 1.3 or newer). For WiFi "
+         "through it, see the Pi drawer beside the README.")
 (exit (quiet))

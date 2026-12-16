@@ -97,8 +97,14 @@ again every 5 seconds, so it may be loaded after ZZPlug starts. To make
 ZZPlug open it itself:
   SetEnv ZZPlug.a314 on
   Copy ENV:ZZPlug.a314 ENVARC:
-Tested so far with a mouse on an A1200's clockport A314 and a card reader
-on an A4000's TF4060.
+Tested so far with a mouse on an A1200's clockport A314, and a card reader
+and the WiFi adapter on an A4000's TF4060.
+
+WiFi through the A314 (new in 0.9.8) needs a newer USB bridge on the Pi than
+A314 1.3's. It is in the Pi drawer, with a script that installs it: see
+Pi/README. With the old bridge ZZPlug says so and the WiFi stays off. When the
+A314 drivers load after the network stack, the stack has to wait for
+zzwifi.device: PrismNet 1.0.21 does.
 
 Games that read the joystick hardware directly (most WHDLoad games) don't see
 a USB pad; programs that ask lowlevel.library do.
@@ -108,6 +114,7 @@ What is where:
   Prefs/ZZPlugPrefs            the prefs editor (to SYS:Prefs)
   Prefs/ZZWiFi                 the WiFi networks and their passwords (to SYS:Prefs)
   Devs/ZZPlug/rtl8712u.bin     Realtek's WiFi firmware, with its licence (to DEVS:ZZPlug)
+  Pi                           the A314 Pi's USB bridge for WiFi, with its installer
   Tools/JoyTest                prints what lowlevel.library reads from a port
   Tools/KeyTest                records every key a window gets
   LICENSE                      GNU GPL version 3
