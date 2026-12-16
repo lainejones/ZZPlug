@@ -299,7 +299,7 @@ static int poseidon_has_it(void)
 int mb_open(struct zzp_mailbox *m)
 {
     struct ConfigDev *cd;
-    int r;
+    int r, i;
 
     memset(m, 0, sizeof(*m));
     if (poseidon_has_it()) {
@@ -324,9 +324,28 @@ int mb_open(struct zzp_mailbox *m)
         OpenDevice((STRPTR)TIMERNAME, UNIT_MICROHZ, (struct IORequest *)m->treq, 0) == 0)
         m->timer_open = 1;
 
+    /* A reboot in the middle of a request (the WiFi reads all the time) leaves
+     * its status word at PENDING: the firmware never finishes it, and every start
+     * of ZZPlug failed after that (A4000, 2026-12-16). Nobody else uses the port
+     * here, and no request takes longer than the firmware's one second, so by
+     * then the word is stale. */
+    for (i = 0; i < 75 && r16(m->ap + 2) == ST_PENDING; i++) {
+        wait_us(m, 20000);
+        CacheClearE((APTR)m->ap, HDR + EXT, CACRF_ClearD);
+    }
+    if (i == 75) {
+        w16(m->ap + 2, ST_OK);
+        CacheClearU();
+    }
+
     /* protocol v2: QUERY_CAPS with request ID 1 and epoch 0 */
     clear_header(m);
     r = request(m, CMD_QUERY_CAPS, NULL, 100, NULL, 0, NULL, 0, NULL, 1);
+    if (r == XS_HOSTERROR || r == XS_TIMEOUT) {
+        strcpy(m->why, "the ZZ9000's USB does not answer: switch the Amiga off and on again");
+        mb_close(m);
+        return 0;
+    }
     if (r != ST_OK || m->epoch == 0 || (m->caps & CAP_BASE) != CAP_BASE) {
         strcpy(m->why, "the ZZ9000 firmware does not offer USB protocol v2 (firmware 2.8 or newer is needed)");
         mb_close(m);
