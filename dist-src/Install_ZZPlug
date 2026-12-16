@@ -168,6 +168,6 @@
          "With ZZ9000 firmware older than 3.0, a hub that was plugged in when the "
          "Amiga was switched on is found only after you unplug it and plug it in "
          "again.\n\n"
-         "On an A314, the Pi needs the usbhw service (A314 1.3 or newer). For WiFi "
-         "through it, see the Pi drawer beside the README.")
+         "On an A314, the Pi needs the usbhw service (A314 1.3). For WiFi, see "
+         "the Pi drawer there.")
 (exit (quiet))
