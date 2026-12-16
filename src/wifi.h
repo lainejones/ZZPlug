@@ -137,7 +137,7 @@ struct zzp_wifi {
     int target_signal;
     uint8_t target_channel;
     uint8_t bssid[6], channel;
-    uint8_t qos;                /* the AP does 802.11n: WMM and HT asked for, QoS data frames */
+    uint8_t qos;                /* the AP does 802.11n: WMM and HT asked for in the join */
     int join_res;
     uint8_t join_raw[48];       /* the start of the last join answer (for LIST VERBOSE) */
     uint32_t join_raw_len;

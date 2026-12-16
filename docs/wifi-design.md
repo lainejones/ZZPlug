@@ -8,6 +8,20 @@ firmware 11EC running, with 0 failed transfers. Code: `src/wifi.c` (portable),
 Known: every bus rescan (any plug or unplug) powers the adapter up and sends
 the firmware again; how long that holds the mouse has not been measured.
 
+**Lost packets, 2026-12-16: two causes found and fixed** (measured on the A4000
+with `tools/wloss.c` + `tools/wloss.py`, numbered UDP packets):
+- Frames sent as QoS data: 16-25% never arrived (receiving lost under 1%).
+  Sent as plain data they arrive; upload went from 8-26 to 55 KB/s. Why the
+  QoS frames get lost is not known: filling in the sequence number, the "no
+  aggregation" bit and the 1 Mbit/s rate did not help.
+- A frame that made the USB transfer an exact multiple of 512 bytes (the size
+  check did not count the MIC) stopped the adapter sending until a reboot; a new join
+  did not help. Such frames now get 8 zero bytes after the payload.
+- Left: about 1% lost, in runs of 2-4 packets, any size.
+- DHCP at boot is slow (70 s after PrismNet starts) because the first tries go
+  out before the WiFi has joined and are dropped; PrismNet is not told when
+  it joins, so it waits for its next try (up to 60 s later).
+
 **DHCP over WiFi at boot, 2026-12-14: works on the A4000 (PrismNet).** User-Startup
 starts ZZPlug before the stack and waits (`ZZPlug WAIT=20`: until ZZPlug answers,
 i.e. its first scan and the adapter are done, so zzwifi.device knows its MAC).

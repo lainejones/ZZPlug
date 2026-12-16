@@ -865,43 +865,49 @@ int zzp_wifi_disconnect(struct zzp_wifi *w)
 
 int zzp_wifi_send(struct zzp_wifi *w, const uint8_t dst[6], uint16_t ethertype, const uint8_t *data, uint32_t len)
 {
-    uint8_t buf[R8712_TXDESC + 8 + 26 + 8 + 8 + 1600 + 8];
-    uint32_t hl = w->qos ? 26 : 24, iv = w->keys_in ? 8 : 0, sz = hl + iv + 8 + len, off = R8712_TXDESC, wr;
+    uint8_t buf[R8712_TXDESC + 24 + 8 + 8 + 1600 + 8 + 8];
+    uint32_t hl = 24, iv = w->keys_in ? 8 : 0, mic = iv, sz = hl + iv + 8 + len + mic, off = R8712_TXDESC, pad = 0, wr;
     uint8_t *f;
     if (w->state != WIFI_RUNNING || !w->ep_be) return XS_OFFLINE;
     if (len > 1600) return XS_BADPARAM;
     if (ethertype != 0x888E && w->link != LINK_UP) return XS_OFFLINE;
-    memset(buf, 0, R8712_TXDESC + 8);
-    if ((sz + R8712_TXDESC) % (w->mps ? w->mps : 512) == 0) off += 8;
+    memset(buf, 0, R8712_TXDESC);
+    /* Never a transfer of whole USB packets: one such frame stopped the chip
+     * sending until the firmware was loaded again, and with the payload offset
+     * moved by 8, as for commands, the frame was lost (both seen on the A4000).
+     * So the payload gets 8 zero bytes after it, as Ethernet pads short frames;
+     * IP, ARP and EAPOL carry their own length. */
+    if ((sz + R8712_TXDESC) % (w->mps ? w->mps : 512) == 0) { pad = 8; sz += pad; }
     put32(buf, (sz & 0xffff) | ((off & 0xff) << 16) | (1UL << 31) | (1UL << 27) | (1UL << 26));   /* OWN FSG LSG */
-    /* the AP's entry (5), queue BE, [not QoS]. Everything goes to the AP (a
-     * station sends no broadcast itself), so the BMC bit stays off. Frames are
-     * encrypted here (CCMP in software, r8712u's way when it does not trust
-     * the chip), so no security type is set for the chip. */
-    put32(buf + 4, 5UL | (3UL << 8) | (w->qos ? 0 : (1UL << 16)));
+    /* the AP's entry (5), queue BE, not QoS: sent as QoS data, about one frame
+     * in five never arrived (measured on the A4000 2026-12-16 with
+     * tools/wloss.py: 16-25% lost, as plain data 0 of 1,200). Everything goes
+     * to the AP (a station sends no broadcast itself), so the BMC bit stays
+     * off. Frames are encrypted here (CCMP in software, r8712u's way when it
+     * does not trust the chip), so no security type is set for the chip. */
+    put32(buf + 4, 5UL | (3UL << 8) | (1UL << 16));
     if (ethertype == 0x888E || ethertype == 0x0806) {   /* EAPOL and ARP at 1 Mbit/s, as r8712u sends them */
         put32(buf + 16, 0x80000000UL);
         put32(buf + 20, 0x001f8000UL);
     }
     f = buf + off;
     memset(f, 0, hl);
-    f[0] = (uint8_t)(w->qos ? 0x88 : 0x08);             /* (QoS) data, */
+    f[0] = 0x08;                                        /* plain data, */
     f[1] = (uint8_t)(0x01 | (w->keys_in ? 0x40 : 0));   /* to the AP, [protected] */
     memcpy(f + 4, w->bssid, 6);
     memcpy(f + 10, w->mac, 6);
-    memcpy(f + 16, dst, 6);                             /* QoS control (TID 0) stays 0 */
+    memcpy(f + 16, dst, 6);
     memcpy(f + hl + iv, "\xAA\xAA\x03\x00\x00\x00", 6);  /* LLC/SNAP */
     f[hl + iv + 6] = (uint8_t)(ethertype >> 8); f[hl + iv + 7] = (uint8_t)ethertype;
     memcpy(f + hl + iv + 8, data, len);
+    memset(f + hl + iv + 8 + len, 0, pad);
     if (iv) {                                           /* CCMP: header, then the body and the MIC, sealed here */
         uint64_t pn = w->tx_pn++;
         uint8_t *c = f + hl;
         c[0] = (uint8_t)pn; c[1] = (uint8_t)(pn >> 8); c[2] = 0; c[3] = 0x20;   /* ext IV, key 0 */
         c[4] = (uint8_t)(pn >> 16); c[5] = (uint8_t)(pn >> 24); c[6] = (uint8_t)(pn >> 32); c[7] = (uint8_t)(pn >> 40);
-        zzp_ccmp_encrypt(w->wpa.ptk + 32, f, hl, pn, f + hl + 8, 8 + len, w->crypt);
-        memcpy(f + hl + 8, w->crypt, 8 + len + 8);
-        sz += 8;
-        put32(buf, (sz & 0xffff) | ((off & 0xff) << 16) | (1UL << 31) | (1UL << 27) | (1UL << 26));
+        zzp_ccmp_encrypt(w->wpa.ptk + 32, f, hl, pn, f + hl + 8, 8 + len + pad, w->crypt);
+        memcpy(f + hl + 8, w->crypt, 8 + len + pad + mic);
     }
     wr = off + sz;
     if (bulk_out(w, w->ep_be, buf, wr) != XS_OK) return w->err;

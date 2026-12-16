@@ -110,6 +110,8 @@ static void vo_stream(const uint8_t *p, uint32_t n)
 
 struct ap;
 static void sim_ap_join(void);
+static uint8_t data_full[1700];         /* the last data transfer, all of it */
+static int ap_whole;                    /* transfers of whole packets: the chip stops sending for good */
 static int sim_ap_tx(const uint8_t *frame, uint32_t n);
 static void sim_key(int code, const uint8_t *p, uint32_t n);
 static int join_ok = 1;                     /* what the simulated AP answers a join with */
@@ -554,16 +556,17 @@ static int sim_ap_tx(const uint8_t *p, uint32_t n)
     if (n < 32 + 24 + 8 + 4) { ap_bad++; return XS_OK; }
     dw0 = le32t(p); dw1 = le32t(p + 4);
     sz = dw0 & 0xffff; off = (dw0 >> 16) & 0xff;
-    if (off != 32 || sz + 32 != n || (dw1 & 0x1f) != 5 || ((dw1 >> 8) & 0x1f) != 3 || (dw1 & (1UL << 16)) || le32t(p + 16) != 0x80000000UL) ap_bad++;
-    f = p + off;                                                /* HomeNet does 802.11n: QoS data frames */
-    if ((f[1] & 0x40) && memcmp(f + 34, "\xAA\xAA\x03\x00\x00\x00\x88\x8E", 8)) {   /* an encrypted data frame */
+    f = p + off;
+    if (n % 512 == 0) ap_whole++;
+    if ((f[1] & 0x40) && sz + off == n && memcmp(f + 32, "\xAA\xAA\x03\x00\x00\x00\x88\x8E", 8)) {   /* an encrypted data frame */
+        memcpy(data_full, p, n < sizeof(data_full) ? n : sizeof(data_full));
         if (data_n < 4) { memcpy(data_tx[data_n], p, n < 200 ? n : 200); data_len[data_n] = n; data_n++; }
         return XS_OK;
     }
-    if (f[0] != 0x88 || (f[1] & ~0x40) != 0x01 || memcmp(f + 4, SA.aa, 6) || memcmp(f + 10, MAC, 6) ||
-        memcmp(f + 26, "\xAA\xAA\x03\x00\x00\x00\x88\x8E", 8)) { ap_bad++; return XS_OK; }
-    e = f + 34;
-    sz -= 2;
+    if (off != 32 || sz + 32 != n || (dw1 & 0x1f) != 5 || ((dw1 >> 8) & 0x1f) != 3 || !(dw1 & (1UL << 16)) || le32t(p + 16) != 0x80000000UL) ap_bad++;
+    if (f[0] != 0x08 || (f[1] & ~0x40) != 0x01 || memcmp(f + 4, SA.aa, 6) || memcmp(f + 10, MAC, 6) ||
+        memcmp(f + 24, "\xAA\xAA\x03\x00\x00\x00\x88\x8E", 8)) { ap_bad++; return XS_OK; }
+    e = f + 32;
     info = (uint32_t)((e[5] << 8) | e[6]);
     if ((info & KI_PAIRWISE) && !(info & KI_SECURE)) {          /* message 2 */
         ap_ptk(&SA, e + 17);
@@ -646,18 +649,40 @@ static void test_join(struct zzp_wifi *w)
         if (data_n == 3) {
             const uint8_t *d0 = data_tx[0], *f0 = d0 + 32, *f1 = data_tx[1] + 32;
             uint32_t dw1 = le32t(d0 + 4);
-            CHECK(f0[0] == 0x88 && f0[1] == 0x41 && !memcmp(f0 + 4, SA.aa, 6) && !memcmp(f0 + 10, MAC, 6) && !memcmp(f0 + 16, router, 6),
-                  "data header wrong");
+            CHECK(f0[0] == 0x08 && f0[1] == 0x41 && !memcmp(f0 + 4, SA.aa, 6) && !memcmp(f0 + 10, MAC, 6) && !memcmp(f0 + 16, router, 6),
+                  "data header wrong (QoS data gets lost: it must be plain data, %02X)", f0[0]);
+            CHECK((dw1 >> 16) & 1, "descriptor: the not-QoS bit is missing");
             CHECK(((dw1 >> 22) & 3) == 0 && !(le32t(d0 + 8) & 0x80) && (dw1 & 0x1f) == 5, "descriptor: chip AES %lu, BMC, mac id", (unsigned long)((dw1 >> 22) & 3));
-            CHECK(f0[26] == 1 && f0[27] == 0 && f0[28] == 0 && f0[29] == 0x20 && f1[26] == 2 && !memcmp(f1 + 16, bc, 6),
-                  "CCMP packet numbers %d %d, ext IV %02X", f0[26], f1[26], f0[29]);
+            CHECK(f0[24] == 1 && f0[25] == 0 && f0[26] == 0 && f0[27] == 0x20 && f1[24] == 2 && !memcmp(f1 + 16, bc, 6),
+                  "CCMP packet numbers %d %d, ext IV %02X", f0[24], f1[24], f0[27]);
             {   /* sealed in software: the AP's own key opens it */
                 uint8_t plain[40];
-                int ok = zzp_ccmp_decrypt(SA.ptk + 32, f0, 26, 1, f0 + 34, 8 + 20 + 8, plain);
+                int ok = zzp_ccmp_decrypt(SA.ptk + 32, f0, 24, 1, f0 + 32, 8 + 20 + 8, plain);
                 CHECK(ok && !memcmp(plain, "\xAA\xAA\x03\x00\x00\x00\x08\x00", 8) && !memcmp(plain + 8, ip, 20) &&
-                      data_len[0] == 32 + 26 + 8 + 8 + 20 + 8, "payload, MIC or length wrong (%u, mic %d)", (unsigned)data_len[0], ok);
+                      data_len[0] == 32 + 24 + 8 + 8 + 20 + 8, "payload, MIC or length wrong (%u, mic %d)", (unsigned)data_len[0], ok);
             }
-            CHECK(data_len[2] == 32 + 26 + 8 + 8 + 1500 + 8, "full-size length %u", (unsigned)data_len[2]);
+            CHECK(data_len[2] == 32 + 24 + 8 + 8 + 1500 + 8, "full-size length %u", (unsigned)data_len[2]);
+        }
+        {   /* every length: never a transfer of whole 512-byte packets */
+            int n, bad = 0;
+            ap_whole = 0;
+            for (n = 1; n <= 1500; n++) {
+                data_n = 0;
+                if (zzp_wifi_send(w, router, 0x0800, big, (uint32_t)n) != XS_OK || data_n != 1) bad++;
+                else if (((le32t(data_tx[0]) >> 16) & 0xff) != 32) bad++;       /* (moved by 8, the frame is lost) */
+                else if (data_len[0] != (uint32_t)(80 + n) && data_len[0] != (uint32_t)(88 + n)) bad++;
+            }
+            CHECK(!bad && !ap_whole, "1500 lengths: %d not sent right, %d of whole packets", bad, ap_whole);
+        }
+        {   /* a padded frame opens with the AP's key: the payload, then zeros */
+            uint8_t plain[460];
+            const uint8_t *f0 = data_full + 32;
+            uint64_t pn;
+            data_n = 0;
+            zzp_wifi_send(w, router, 0x0800, big, 432);
+            pn = (uint64_t)f0[24] | ((uint64_t)f0[25] << 8) | ((uint64_t)f0[28] << 16);
+            CHECK(data_len[0] == 520 && zzp_ccmp_decrypt(SA.ptk + 32, f0, 24, pn, f0 + 32, 8 + 432 + 8 + 8, plain) &&
+                  !memcmp(plain + 8, big, 432) && !memcmp(plain + 8 + 432, "\0\0\0\0\0\0\0", 8), "the padded frame: %u bytes", (unsigned)data_len[0]);
         }
         CHECK(zzp_wifi_send(w, router, 0x0800, big, 1601) == XS_BADPARAM, "an oversized frame was taken");
         w->deliver = NULL;
