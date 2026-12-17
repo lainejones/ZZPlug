@@ -38,6 +38,16 @@ else
     done
     echo "The new USB bridge is installed."
 fi
-# a314d starts the bridge again when the Amiga next asks for it
-$SUDO pkill -f "$D/usbbridge.py" || true
+# Stop the running bridge; a314d starts it again when the Amiga next asks for
+# it. a314d starts it with SIGTERM blocked, so a plain kill does nothing: KILL.
+# [u] keeps the pattern from matching a command line that holds this path.
+P="python.* $D/[u]sbbridge.py"
+OLD=$(pgrep -f "$P" || true)
+$SUDO pkill -KILL -f "$P" || true
+sleep 1
+for p in $OLD; do
+    case $(ps -o stat= -p "$p") in ''|Z*) continue ;; esac     # gone, or only its entry is left
+    echo "The old USB bridge still runs: restart the Pi to change to the new one."
+    exit 1
+done
 echo "ZZPlug finds it again by itself within a few seconds."
