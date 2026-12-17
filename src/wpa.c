@@ -176,9 +176,17 @@ void zzp_prf(const uint8_t *key, uint32_t klen, const char *label, const uint8_t
     memset(&h, 0, sizeof(h)); memset(msg, 0, sizeof(msg)); memset(d, 0, sizeof(d));
 }
 
-/* ---- AES-128 (FIPS 197): plain and small, tables made at first use --------------- */
+/* ---- AES-128 (FIPS 197), tables made at first use ------------------------------- */
 
-static uint8_t sbox[256], isbox[256];
+/* Encryption runs for every frame sent (some 185 blocks in a full one), so it
+ * works on whole columns with a table of SubBytes + MixColumns; a byte-by-byte
+ * one took most of the time on a 68030. Decryption (key unwrap) stays small. */
+uint8_t zzp_aes_sbox[256];          /* (these two have names for the assembler code) */
+#define sbox zzp_aes_sbox
+static uint8_t isbox[256];
+/* the S-box value s as the column 2s, s, s, 3s, and that turned by 1, 2, 3 bytes */
+uint32_t zzp_aes_te[4][256];
+#define te zzp_aes_te
 static int aes_ready;
 
 static uint8_t xt(uint8_t x) { return (uint8_t)((x << 1) ^ ((x & 0x80) ? 0x1b : 0)); }
@@ -207,6 +215,8 @@ static void aes_tables(void)
         s ^= 0x63;
         sbox[i] = s;
         isbox[s] = (uint8_t)i;
+        te[0][i] = ((uint32_t)xt(s) << 24) | ((uint32_t)s << 16) | ((uint32_t)s << 8) | (uint32_t)(xt(s) ^ s);
+        for (k = 1; k < 4; k++) te[k][i] = (te[k - 1][i] >> 8) | (te[k - 1][i] << 24);
     }
     aes_ready = 1;
 }
@@ -240,26 +250,232 @@ static void add_key(uint8_t s[16], const uint32_t *k)
     }
 }
 
+/* four bytes as a big-endian word; the 68020 and up read any address */
+#ifdef __m68k__
+typedef uint32_t __attribute__((may_alias, aligned(1))) word_any;
+static inline uint32_t get_be(const uint8_t *p) { return *(const word_any *)p; }
+static inline void put_be(uint8_t *p, uint32_t v) { *(word_any *)p = v; }
+#else
+static inline uint32_t get_be(const uint8_t *p) { return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3]; }
+static inline void put_be(uint8_t *p, uint32_t v) { p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16); p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v; }
+#endif
+
+/* one block, as four big-endian words, in place */
+#ifdef __m68k__
+/* By hand: the round loop fits the 68030's 256-byte instruction cache. d0-d3
+ * hold the state, each turned so that the byte wanted next is at the bottom;
+ * a2-a5 the four tables; a1, a6, d7, d6 collect the new state. a->ek is first
+ * in struct zzp_aes. (gcc's code for the C below took more than twice as long.) */
+void enc_words(const struct zzp_aes *a, uint32_t w[4]);
+__asm__(
+"        .text\n"
+"        .even\n"
+"_enc_words:\n"
+"        movem.l d2-d7/a2-a6,-(sp)\n"
+"        move.l  (48,sp),a0\n"
+"        move.l  (52,sp),a1\n"
+"        movem.l (a1),d0-d3\n"
+"        move.l  (a0)+,d4\n"
+"        eor.l   d4,d0\n"
+"        move.l  (a0)+,d4\n"
+"        eor.l   d4,d1\n"
+"        move.l  (a0)+,d4\n"
+"        eor.l   d4,d2\n"
+"        move.l  (a0)+,d4\n"
+"        eor.l   d4,d3\n"
+"        lea     _zzp_aes_te,a2\n"
+"        lea     (1024,a2),a3\n"
+"        lea     (1024,a3),a4\n"
+"        lea     (1024,a4),a5\n"
+"        moveq   #0,d4\n"
+"        move.w  #8,-(sp)\n"
+"1:\n"
+"        rol.l   #8,d0\n"
+"        swap    d1\n"
+"        ror.l   #8,d2\n"
+"        move.l  (a0)+,d6\n"
+"        move.b  d0,d4\n"
+"        move.l  (a2,d4.l*4),d5\n"
+"        eor.l   d5,d6\n"
+"        ror.l   #8,d0\n"
+"        move.b  d1,d4\n"
+"        move.l  (a3,d4.l*4),d5\n"
+"        eor.l   d5,d6\n"
+"        ror.l   #8,d1\n"
+"        move.b  d2,d4\n"
+"        move.l  (a4,d4.l*4),d5\n"
+"        eor.l   d5,d6\n"
+"        ror.l   #8,d2\n"
+"        move.b  d3,d4\n"
+"        move.l  (a5,d4.l*4),d5\n"
+"        eor.l   d5,d6\n"
+"        ror.l   #8,d3\n"
+"        move.l  d6,a1\n"
+"        move.l  (a0)+,d6\n"
+"        move.b  d1,d4\n"
+"        move.l  (a2,d4.l*4),d5\n"
+"        eor.l   d5,d6\n"
+"        ror.l   #8,d1\n"
+"        move.b  d2,d4\n"
+"        move.l  (a3,d4.l*4),d5\n"
+"        eor.l   d5,d6\n"
+"        ror.l   #8,d2\n"
+"        move.b  d3,d4\n"
+"        move.l  (a4,d4.l*4),d5\n"
+"        eor.l   d5,d6\n"
+"        ror.l   #8,d3\n"
+"        move.b  d0,d4\n"
+"        move.l  (a5,d4.l*4),d5\n"
+"        eor.l   d5,d6\n"
+"        ror.l   #8,d0\n"
+"        move.l  d6,a6\n"
+"        move.l  (a0)+,d6\n"
+"        move.b  d2,d4\n"
+"        move.l  (a2,d4.l*4),d5\n"
+"        eor.l   d5,d6\n"
+"        ror.l   #8,d2\n"
+"        move.b  d3,d4\n"
+"        move.l  (a3,d4.l*4),d5\n"
+"        eor.l   d5,d6\n"
+"        ror.l   #8,d3\n"
+"        move.b  d0,d4\n"
+"        move.l  (a4,d4.l*4),d5\n"
+"        eor.l   d5,d6\n"
+"        ror.l   #8,d0\n"
+"        move.b  d1,d4\n"
+"        move.l  (a5,d4.l*4),d5\n"
+"        eor.l   d5,d6\n"
+"        ror.l   #8,d1\n"
+"        move.l  d6,d7\n"
+"        move.l  (a0)+,d6\n"
+"        move.b  d3,d4\n"
+"        move.l  (a2,d4.l*4),d5\n"
+"        eor.l   d5,d6\n"
+"        move.b  d0,d4\n"
+"        move.l  (a3,d4.l*4),d5\n"
+"        eor.l   d5,d6\n"
+"        move.b  d1,d4\n"
+"        move.l  (a4,d4.l*4),d5\n"
+"        eor.l   d5,d6\n"
+"        move.b  d2,d4\n"
+"        move.l  (a5,d4.l*4),d5\n"
+"        eor.l   d5,d6\n"
+"        move.l  a1,d0\n"
+"        move.l  a6,d1\n"
+"        move.l  d7,d2\n"
+"        move.l  d6,d3\n"
+"        subq.w  #1,(sp)\n"
+"        bpl     1b\n"
+"        addq.l  #2,sp\n"
+"        lea     _zzp_aes_sbox,a2\n"
+"        move.l  (52,sp),a1\n"
+"        rol.l   #8,d0\n"
+"        swap    d1\n"
+"        ror.l   #8,d2\n"
+"        move.b  d0,d4\n"
+"        move.b  (a2,d4.l),d6\n"
+"        ror.l   #8,d0\n"
+"        lsl.l   #8,d6\n"
+"        move.b  d1,d4\n"
+"        move.b  (a2,d4.l),d6\n"
+"        ror.l   #8,d1\n"
+"        lsl.l   #8,d6\n"
+"        move.b  d2,d4\n"
+"        move.b  (a2,d4.l),d6\n"
+"        ror.l   #8,d2\n"
+"        lsl.l   #8,d6\n"
+"        move.b  d3,d4\n"
+"        move.b  (a2,d4.l),d6\n"
+"        ror.l   #8,d3\n"
+"        move.l  (a0)+,d5\n"
+"        eor.l   d5,d6\n"
+"        move.l  d6,(a1)+\n"
+"        move.b  d1,d4\n"
+"        move.b  (a2,d4.l),d6\n"
+"        ror.l   #8,d1\n"
+"        lsl.l   #8,d6\n"
+"        move.b  d2,d4\n"
+"        move.b  (a2,d4.l),d6\n"
+"        ror.l   #8,d2\n"
+"        lsl.l   #8,d6\n"
+"        move.b  d3,d4\n"
+"        move.b  (a2,d4.l),d6\n"
+"        ror.l   #8,d3\n"
+"        lsl.l   #8,d6\n"
+"        move.b  d0,d4\n"
+"        move.b  (a2,d4.l),d6\n"
+"        ror.l   #8,d0\n"
+"        move.l  (a0)+,d5\n"
+"        eor.l   d5,d6\n"
+"        move.l  d6,(a1)+\n"
+"        move.b  d2,d4\n"
+"        move.b  (a2,d4.l),d6\n"
+"        ror.l   #8,d2\n"
+"        lsl.l   #8,d6\n"
+"        move.b  d3,d4\n"
+"        move.b  (a2,d4.l),d6\n"
+"        ror.l   #8,d3\n"
+"        lsl.l   #8,d6\n"
+"        move.b  d0,d4\n"
+"        move.b  (a2,d4.l),d6\n"
+"        ror.l   #8,d0\n"
+"        lsl.l   #8,d6\n"
+"        move.b  d1,d4\n"
+"        move.b  (a2,d4.l),d6\n"
+"        ror.l   #8,d1\n"
+"        move.l  (a0)+,d5\n"
+"        eor.l   d5,d6\n"
+"        move.l  d6,(a1)+\n"
+"        move.b  d3,d4\n"
+"        move.b  (a2,d4.l),d6\n"
+"        lsl.l   #8,d6\n"
+"        move.b  d0,d4\n"
+"        move.b  (a2,d4.l),d6\n"
+"        lsl.l   #8,d6\n"
+"        move.b  d1,d4\n"
+"        move.b  (a2,d4.l),d6\n"
+"        lsl.l   #8,d6\n"
+"        move.b  d2,d4\n"
+"        move.b  (a2,d4.l),d6\n"
+"        move.l  (a0)+,d5\n"
+"        eor.l   d5,d6\n"
+"        move.l  d6,(a1)+\n"
+"        movem.l (sp)+,d2-d7/a2-a6\n"
+"        rts\n"
+);
+#else
+#define COL(a, b, c, d) (te[0][(a) >> 24] ^ te[1][((b) >> 16) & 0xff] ^ te[2][((c) >> 8) & 0xff] ^ te[3][(d) & 0xff])
+#define LAST(a, b, c, d) (((uint32_t)sbox[(a) >> 24] << 24) | ((uint32_t)sbox[((b) >> 16) & 0xff] << 16) | \
+                          ((uint32_t)sbox[((c) >> 8) & 0xff] << 8) | sbox[(d) & 0xff])
+
+static void enc_words(const struct zzp_aes *a, uint32_t w[4])
+{
+    const uint32_t *k = a->ek;
+    uint32_t s0 = w[0] ^ k[0], s1 = w[1] ^ k[1], s2 = w[2] ^ k[2], s3 = w[3] ^ k[3], t0, t1, t2, t3;
+    int r;
+    for (r = 9; r > 0; r--) {
+        k += 4;
+        t0 = COL(s0, s1, s2, s3) ^ k[0];
+        t1 = COL(s1, s2, s3, s0) ^ k[1];
+        t2 = COL(s2, s3, s0, s1) ^ k[2];
+        t3 = COL(s3, s0, s1, s2) ^ k[3];
+        s0 = t0; s1 = t1; s2 = t2; s3 = t3;
+    }
+    k += 4;
+    w[0] = LAST(s0, s1, s2, s3) ^ k[0];
+    w[1] = LAST(s1, s2, s3, s0) ^ k[1];
+    w[2] = LAST(s2, s3, s0, s1) ^ k[2];
+    w[3] = LAST(s3, s0, s1, s2) ^ k[3];
+}
+#endif
+
 void zzp_aes_enc(const struct zzp_aes *a, const uint8_t in[16], uint8_t out[16])
 {
-    uint8_t s[16], t[16];
-    int r, i, c;
-    memcpy(s, in, 16);
-    add_key(s, a->ek);
-    for (r = 1; r <= 10; r++) {
-        for (i = 0; i < 16; i++) t[i] = sbox[s[(i + 4 * (i % 4)) % 16]];     /* SubBytes + ShiftRows */
-        if (r < 10)
-            for (c = 0; c < 4; c++) {                                       /* MixColumns */
-                uint8_t *p = t + c * 4, a0 = p[0], a1 = p[1], a2 = p[2], a3 = p[3];
-                p[0] = (uint8_t)(xt(a0) ^ xt(a1) ^ a1 ^ a2 ^ a3);
-                p[1] = (uint8_t)(a0 ^ xt(a1) ^ xt(a2) ^ a2 ^ a3);
-                p[2] = (uint8_t)(a0 ^ a1 ^ xt(a2) ^ xt(a3) ^ a3);
-                p[3] = (uint8_t)(xt(a0) ^ a0 ^ a1 ^ a2 ^ xt(a3));
-            }
-        memcpy(s, t, 16);
-        add_key(s, a->ek + r * 4);
-    }
-    memcpy(out, s, 16);
+    uint32_t w[4];
+    int i;
+    for (i = 0; i < 4; i++) w[i] = get_be(in + i * 4);
+    enc_words(a, w);
+    for (i = 0; i < 4; i++) put_be(out + i * 4, w[i]);
 }
 
 void zzp_aes_dec(const struct zzp_aes *a, const uint8_t in[16], uint8_t out[16])
@@ -366,7 +582,7 @@ static void ccm_mac(const struct zzp_aes *a, const uint8_t nonce[13], const uint
                     const uint8_t *pt, uint32_t len, uint8_t x[16])
 {
     uint8_t b[16];
-    uint32_t i, k;
+    uint32_t w[4], i, k;
     b[0] = 0x59;                                        /* Adata, M = 8, L = 2 */
     memcpy(b + 1, nonce, 13);
     b[14] = (uint8_t)(len >> 8); b[15] = (uint8_t)len;
@@ -384,9 +600,14 @@ static void ccm_mac(const struct zzp_aes *a, const uint8_t nonce[13], const uint
         for (i = 0; i < 16; i++) x[i] ^= b[i];
         zzp_aes_enc(a, x, x);
     }
-    for (k = 0; k < len; k += 16) {
-        uint32_t m = len - k < 16 ? len - k : 16;
-        for (i = 0; i < m; i++) x[i] ^= pt[k + i];
+    for (i = 0; i < 4; i++) w[i] = get_be(x + i * 4);
+    for (k = 0; k + 16 <= len; k += 16) {
+        w[0] ^= get_be(pt + k); w[1] ^= get_be(pt + k + 4); w[2] ^= get_be(pt + k + 8); w[3] ^= get_be(pt + k + 12);
+        enc_words(a, w);
+    }
+    for (i = 0; i < 4; i++) put_be(x + i * 4, w[i]);
+    if (k < len) {
+        for (i = 0; k + i < len; i++) x[i] ^= pt[k + i];
         zzp_aes_enc(a, x, x);
     }
 }
@@ -401,19 +622,36 @@ static void ccm_ctr(const struct zzp_aes *a, const uint8_t nonce[13], uint32_t i
     zzp_aes_enc(a, b, s);
 }
 
+/* the payload, both ways: XOR with the encrypted counter blocks 1, 2, ... */
+static void ccm_xor(const struct zzp_aes *a, const uint8_t nonce[13], const uint8_t *in, uint32_t len, uint8_t *out)
+{
+    uint8_t b[16], s[16];
+    uint32_t c[4], w[4], i, k, n = 1;
+    b[0] = 0x01;
+    memcpy(b + 1, nonce, 13);
+    b[14] = b[15] = 0;
+    for (i = 0; i < 4; i++) c[i] = get_be(b + i * 4);
+    for (k = 0; k + 16 <= len; k += 16, n++) {
+        w[0] = c[0]; w[1] = c[1]; w[2] = c[2]; w[3] = c[3] | n;
+        enc_words(a, w);
+        put_be(out + k, get_be(in + k) ^ w[0]); put_be(out + k + 4, get_be(in + k + 4) ^ w[1]);
+        put_be(out + k + 8, get_be(in + k + 8) ^ w[2]); put_be(out + k + 12, get_be(in + k + 12) ^ w[3]);
+    }
+    if (k < len) {
+        ccm_ctr(a, nonce, n, s);
+        for (i = 0; k + i < len; i++) out[k + i] = (uint8_t)(in[k + i] ^ s[i]);
+    }
+}
+
 void zzp_ccmp_encrypt(const uint8_t tk[16], const uint8_t *hdr, uint32_t hlen, uint64_t pn,
                       const uint8_t *in, uint32_t len, uint8_t *out)
 {
     struct zzp_aes a;
     uint8_t nonce[13], aad[32], x[16], s[16];
-    uint32_t an = ccmp_setup(hdr, hlen, pn, nonce, aad), k, i;
+    uint32_t an = ccmp_setup(hdr, hlen, pn, nonce, aad), i;
     zzp_aes_key(&a, tk);
     ccm_mac(&a, nonce, aad, an, in, len, x);
-    for (k = 0; k < len; k += 16) {
-        uint32_t m = len - k < 16 ? len - k : 16;
-        ccm_ctr(&a, nonce, k / 16 + 1, s);
-        for (i = 0; i < m; i++) out[k + i] = (uint8_t)(in[k + i] ^ s[i]);
-    }
+    ccm_xor(&a, nonce, in, len, out);
     ccm_ctr(&a, nonce, 0, s);
     for (i = 0; i < 8; i++) out[len + i] = (uint8_t)(x[i] ^ s[i]);
     memset(&a, 0, sizeof(a));
@@ -424,17 +662,13 @@ int zzp_ccmp_decrypt(const uint8_t tk[16], const uint8_t *hdr, uint32_t hlen, ui
 {
     struct zzp_aes a;
     uint8_t nonce[13], aad[32], x[16], s[16];
-    uint32_t an, k, i, n;
+    uint32_t an, i, n;
     int ok = 1;
     if (len < 8) return 0;
     n = len - 8;
     an = ccmp_setup(hdr, hlen, pn, nonce, aad);
     zzp_aes_key(&a, tk);
-    for (k = 0; k < n; k += 16) {
-        uint32_t m = n - k < 16 ? n - k : 16;
-        ccm_ctr(&a, nonce, k / 16 + 1, s);
-        for (i = 0; i < m; i++) out[k + i] = (uint8_t)(in[k + i] ^ s[i]);
-    }
+    ccm_xor(&a, nonce, in, n, out);
     ccm_mac(&a, nonce, aad, an, out, n, x);
     ccm_ctr(&a, nonce, 0, s);
     for (i = 0; i < 8; i++) if ((uint8_t)(x[i] ^ s[i]) != in[n + i]) ok = 0;
