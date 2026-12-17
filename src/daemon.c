@@ -735,6 +735,10 @@ static void write_env(void)
         fprintf(f, "  A314 bridge: %s; %lu requests, %lu replies, %lu late, %lu waiting on the Pi, %lu streams lost\n",
                 A3->connected ? "connected" : A3->why, (unsigned long)A3->sent, (unsigned long)A3->replies,
                 (unsigned long)A3->late, (unsigned long)a3_pending(A3), (unsigned long)A3->lost);
+    {
+        unsigned long size, used = zzp_stack_used(&size);
+        fprintf(f, "  stack: at most %lu of %lu bytes used\n", used, size);
+    }
     write_sticks(f);
     zzw_write(f);
     if (rootM >= 0 && B.root[rootM].kicked) fprintf(f, "  (the port looked empty at start; a port reset found the device)\n");

@@ -14,6 +14,7 @@
  * bridge's storage; have_a3 = the caller opened it already. If not, the
  * daemon looks for a314.device every 5 s and adds the bridge when it
  * appears. Hubs are watched for plugging. Returns a DOS return code. */
+unsigned long zzp_stack_used(unsigned long *size);     /* zzplug.c: of our own stack, the most so far */
 int zzp_daemon(struct zzp_mailbox *mb, struct zzp_a314link *al, struct zzp_a314 *a3, int have_a3, int quiet);
 
 #endif

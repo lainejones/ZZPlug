@@ -258,7 +258,7 @@ done:
     return rc;
 }
 
-int main(void)
+static int zzplug(void)
 {
     LONG args[16] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
     struct RDArgs *rda;
@@ -374,4 +374,48 @@ int main(void)
     zzp_print_tree(stdout, &B, verbose);
     close_all(have_mb, have_a3);
     return n ? RETURN_OK : RETURN_WARN;
+}
+
+/* A stack of our own: the Shell's is 4 KB unless somebody raised it, and a WiFi
+ * join alone takes about 5 KB below main(). On the A1200 (2026-12-16) that ran
+ * over the end and took the machine's network down; the A4000, with 128 KB for
+ * every program, never showed it. The swapped function takes no arguments: gcc
+ * may take them off the stack only after the swap back. */
+#define STACK_SIZE 24576
+#define STACK_MARK 0x5AC35AC3UL
+
+static struct StackSwapStruct sss;
+static ULONG *stackmem;
+static int result;
+
+/* how much of it was ever used */
+unsigned long zzp_stack_used(unsigned long *size)
+{
+    ULONG i = 0;
+    *size = STACK_SIZE;
+    while (stackmem && i < STACK_SIZE / 4 && stackmem[i] == STACK_MARK) i++;
+    return STACK_SIZE - i * 4;
+}
+
+static void __attribute__((noinline)) swapped(void)
+{
+    StackSwap(&sss);
+    result = zzplug();
+    StackSwap(&sss);
+}
+
+int main(void)
+{
+    ULONG i;
+    if (!(stackmem = (ULONG *)AllocMem(STACK_SIZE, MEMF_PUBLIC))) {
+        printf("ZZPlug: not enough memory\n");
+        return RETURN_FAIL;
+    }
+    for (i = 0; i < STACK_SIZE / 4; i++) stackmem[i] = STACK_MARK;
+    sss.stk_Lower = stackmem;
+    sss.stk_Upper = (ULONG)stackmem + STACK_SIZE;
+    sss.stk_Pointer = (APTR)sss.stk_Upper;
+    swapped();
+    FreeMem(stackmem, STACK_SIZE);
+    return result;
 }
