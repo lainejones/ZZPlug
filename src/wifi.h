@@ -75,7 +75,7 @@
 
 #define WIFI_RAWMAX   900       /* a survey record: 116 bytes + its elements */
 
-#define WIFI_RXBUF   9216       /* one bulk IN read: r8712u's 9100, in whole packets */
+#define WIFI_RXBUF   9216       /* one bulk IN read; a longer transfer takes several */
 #define WIFI_MAXBSS  40
 
 /* what a network asks for (bits of zzp_bss.sec) */

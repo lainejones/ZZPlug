@@ -482,33 +482,62 @@ int zzp_wifi_scan_start(struct zzp_wifi *w)
 
 /* ---- what the chip sends: frames and events --------------------------------- */
 
+static uint32_t rx_take(struct zzp_wifi *w, const uint8_t *buf, uint32_t len, int more, int *left);
+
+/* One transfer from the chip carries up to 17 frames (some 28 KB) when a lot
+ * comes in at once, more than the buffer holds. A read that fills the buffer
+ * is therefore not the end: the whole frames are taken out, the started one
+ * moves to the front, and reading goes on behind it. (Without that the rest of
+ * a burst was lost, and its middle read as descriptors: bad frames, and events
+ * that never happened; seen on the A1200, 2026-12-16.) */
 int zzp_wifi_rx_poll(struct zzp_wifi *w, uint8_t *buf)
 {
     struct zzp_dev *d = DEV(w);
     struct zzp_transport *t = zzp_transport_of(w->b, d);
     struct zzp_xfer x;
-    int r;
+    uint32_t have = 0, used, mps = w->mps ? w->mps : 512;
+    int r, left = -1, naks = 0, first = 1, ended = 0;
     if (w->state != WIFI_RUNNING) return XS_OFFLINE;
-    memset(&x, 0, sizeof(x));
-    x.type = XT_BULK;
-    x.addr = d->addr;
-    x.ep = (uint8_t)(w->ep_in & 0x0f);
-    x.dir_in = 1;
-    x.speed = d->speed;
-    x.maxpkt = w->mps;
-    x.tt_hub = d->tt_hub; x.tt_port = d->tt_port; x.tt_multi = d->tt_multi; x.tt_think = d->tt_think;
-    x.timeout_ms = 2;
-    x.flags = XF_POLL;
-    x.data = buf;
-    x.len = WIFI_RXBUF;
-    w->b->xfers++;
-    r = t->xfer(t->ctx, &x);
-    if (r == XS_NAK || (r == XS_TIMEOUT && !x.actual)) return XS_NAK;
-    if (r != XS_OK) { w->b->errors++; w->err = r; return r; }
-    if (!x.actual) return XS_NAK;
-    w->rx_xfers++;
-    zzp_wifi_rx(w, buf, x.actual);
-    return XS_OK;
+    for (;;) {
+        if (WIFI_RXBUF - have < mps) { w->rx_bad++; have = 0; left = 0; }   /* no frame is that long: skip the rest */
+        memset(&x, 0, sizeof(x));
+        x.type = XT_BULK;
+        x.addr = d->addr;
+        x.ep = (uint8_t)(w->ep_in & 0x0f);
+        x.dir_in = 1;
+        x.speed = d->speed;
+        x.maxpkt = w->mps;
+        x.tt_hub = d->tt_hub; x.tt_port = d->tt_port; x.tt_multi = d->tt_multi; x.tt_think = d->tt_think;
+        x.timeout_ms = 2;
+        x.flags = XF_POLL;
+        x.data = buf + have;
+        x.len = (WIFI_RXBUF - have) / mps * mps;
+        w->b->xfers++;
+        r = t->xfer(t->ctx, &x);
+        if (r == XS_NAK || (r == XS_TIMEOUT && !x.actual)) {
+            if (first) return XS_NAK;
+            if (++naks < 3) continue;           /* the rest is on its way */
+            x.actual = 0;
+        } else if (r != XS_OK) { w->b->errors++; w->err = r; return r; }
+        if (first) {
+            if (!x.actual) {                    /* the empty end of a transfer that filled the buffer exactly */
+                if (ended) return XS_NAK;
+                ended = 1;
+                continue;
+            }
+            w->rx_xfers++;
+            first = 0;
+        }
+        if (x.actual) naks = 0;
+        have += x.actual;
+        if (x.actual < x.len) { rx_take(w, buf, have, 0, &left); return XS_OK; }
+        used = rx_take(w, buf, have, 1, &left);
+        have -= used;
+        if (!left) {
+            if (!have) return XS_OK;            /* every frame is out */
+            have = 0;                           /* what follows is of no use: read past it */
+        } else if (have && used) memmove(buf, buf + used, have);
+    }
 }
 
 static uint16_t le16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
@@ -649,23 +678,41 @@ static void events(struct zzp_wifi *w, const uint8_t *p, uint32_t n)
 
 static void rx_frame(struct zzp_wifi *w, const uint8_t *f, uint32_t n, uint32_t dw0);
 
-void zzp_wifi_rx(struct zzp_wifi *w, const uint8_t *buf, uint32_t len)
+/* Take the whole frames in buf apart; returns how far that went. more: the
+ * transfer goes on behind len. *left: the frames still to come, -1 before the
+ * first one, whose descriptor has the count (0 there = not said). */
+static uint32_t rx_take(struct zzp_wifi *w, const uint8_t *buf, uint32_t len, int more, int *left)
 {
     uint32_t off = 0;
-    while (off + 24 <= len) {
+    while (*left && off + 24 <= len) {
         uint32_t dw0 = le32(buf + off), dw1 = le32(buf + off + 4);
         uint32_t plen = dw0 & 0x3fff, info = ((dw0 >> 16) & 0x0f) * 8, step;
-        if ((dw1 & 0x1ff) == 0x1ff) {           /* events: the rest of the transfer */
-            if (off + 24 + info > len) { w->rx_bad++; return; }
-            events(w, buf + off + 24 + info, len - off - 24 - info);
-            return;
+        if (*left < 0) {
+            *left = (int)((le32(buf + off + 8) >> 16) & 0xff);
+            if (!*left) *left = 0x7fff;
         }
-        if (!plen) return;
-        w->rx_frames++;
-        if (off + 24 + info + plen <= len) rx_frame(w, buf + off + 24 + info, plen, dw0);
+        if ((dw1 & 0x1ff) == 0x1ff) {           /* events: the rest of the transfer */
+            *left = 0;
+            if (off + 24 + info > len) w->rx_bad++;
+            else events(w, buf + off + 24 + info, len - off - 24 - info);
+            return len;
+        }
+        if (!plen) { *left = 0; return len; }
         step = (plen + info + 24 + 127) & ~127UL;
+        if (more && off + step > len) return off;       /* the rest of it comes with the next read */
+        w->rx_frames++;
+        if (off + 24 + info + plen > len) { w->rx_bad++; *left = 0; return len; }
+        rx_frame(w, buf + off + 24 + info, plen, dw0);
+        (*left)--;
         off += step;
     }
+    return off < len ? off : len;
+}
+
+void zzp_wifi_rx(struct zzp_wifi *w, const uint8_t *buf, uint32_t len)
+{
+    int left = -1;
+    rx_take(w, buf, len, 0, &left);
 }
 
 void zzp_wifi_sec_text(uint8_t sec, char *out)

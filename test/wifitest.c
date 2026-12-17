@@ -120,7 +120,8 @@ static uint8_t join_parm[400]; static uint32_t join_len;
 static int opmode_set, auth_set;
 
 #define RXQ 16
-static uint8_t rxq[RXQ][WIFI_RXBUF];
+#define RXTMAX 40000             /* a whole transfer: more than one read takes */
+static uint8_t rxq[RXQ][RXTMAX];
 static uint32_t rxqlen[RXQ];
 static int rxq_head, rxq_tail;
 static uint8_t evt_seq;
@@ -134,7 +135,7 @@ static void p32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v 
 static uint8_t *rx_new(int events)
 {
     uint8_t *t = rxq[rxq_tail];
-    memset(t, 0, WIFI_RXBUF);
+    memset(t, 0, RXTMAX);
     rxqlen[rxq_tail] = 24;
     if (events) p32(t + 4, 0x1ff);
     return t;
@@ -243,11 +244,19 @@ static int h2c_in(const uint8_t *p, uint32_t n)
 static int rx_out(struct zzp_xfer *x)
 {
     polls++;
-    if (!(x->flags & XF_POLL) || x->len % 512 || x->len < 9100 || x->ep != 3) polls_bad++;
+    if (!(x->flags & XF_POLL) || x->len % 512 || x->len < 512 || x->ep != 3) polls_bad++;
     if (rxq_head == rxq_tail) { x->actual = 0; return XS_NAK; }
-    memcpy(x->data, rxq[rxq_head], rxqlen[rxq_head]);
-    x->actual = rxqlen[rxq_head];
-    rxq_head = (rxq_head + 1) % RXQ;
+    {   /* a read takes as much as it asked for; the transfer ends with a short (or empty) one */
+        static uint32_t done;
+        static int slow;
+        uint32_t n = rxqlen[rxq_head] - done;
+        if (done && (slow = !slow)) { x->actual = 0; return XS_NAK; }   /* the next packets a moment late */
+        if (n > x->len) n = x->len;
+        memcpy(x->data, rxq[rxq_head] + done, n);
+        x->actual = n;
+        done += n;
+        if (n < x->len) { done = 0; rxq_head = (rxq_head + 1) % RXQ; }
+    }
     return XS_OK;
 }
 
@@ -641,6 +650,40 @@ static void test_join(struct zzp_wifi *w)
         run_link(w, buf);
         CHECK(got_n == 4 && got_len == 14 + 28 && w->rx_swdec == 2 && w->rx_badmic == 0, "software-decrypted frames: n %d, swdec %u, bad %u",
               got_n, (unsigned)w->rx_swdec, (unsigned)w->rx_badmic);
+        /* bursts: many frames in one transfer, longer than the read buffer (the A1200, 2026-12-16) */
+        {
+            static const uint16_t size[] = { 1500, 1480, 60, 360, 1372, 900 };
+            uint32_t bad0 = w->rx_bad, lost0 = w->events_lost, ev0 = w->rx_events;
+            int c, z, want = got_n;
+            for (i = 0; i < 1500; i++) big[i] = (uint8_t)(i * 5);
+            for (z = 0; z < 6; z++)
+                for (c = 1; c <= 17; c++) {
+                    uint8_t *t = rx_new(0), *p = t;
+                    for (i = 0; i < c; i++) {
+                        uint32_t len = 24 + 8 + 8 + size[z] + 8;
+                        memset(p, 0, 24 + 32 + 24);
+                        p32(p, len | (4UL << 16));              /* with 32 bytes of PHY status */
+                        if (!i) p32(p + 8, (uint32_t)c << 16);
+                        p[24 + 32] = 0x08; p[24 + 32 + 1] = 0x42;
+                        memcpy(p + 60, MAC, 6); memcpy(p + 66, SA.aa, 6); memcpy(p + 72, router, 6);
+                        memcpy(p + 80, "\x07\x00\x00\x20\x00\x00\x00\x00\xAA\xAA\x03\x00\x00\x00\x08\x00", 16);
+                        big[0] = (uint8_t)i;
+                        memcpy(p + 96, big, size[z]);
+                        rxqlen[rxq_tail] = (uint32_t)(p - t) + 56 + len;
+                        if (i + 1 < c || (c & 1)) rxqlen[rxq_tail] = (uint32_t)(p - t) + ((56 + len + 127) & ~127UL);
+                        p += (56 + len + 127) & ~127UL;
+                    }
+                    rx_push();
+                    sim_data_to_sta(MAC, router, 0x0800, ip, 20, 1);    /* and the next transfer is whole */
+                    run_link(w, buf);
+                    run_link(w, buf);                   /* (the first stops at 'nothing yet') */
+                    want += c + 1;
+                    CHECK(got_n == want && got_len == 34 && !memcmp(got_eth + 14, ip, 20), "a burst of %d frames of %d: %d missing", c, size[z], want - got_n);
+                    want = got_n;
+                }
+            CHECK(w->rx_bad == bad0 && w->events_lost == lost0 && w->rx_events == ev0, "bursts: %u bad, %u events lost, %u made up",
+                  (unsigned)(w->rx_bad - bad0), (unsigned)(w->events_lost - lost0), (unsigned)(w->rx_events - ev0));
+        }
         data_n = 0;
         for (i = 0; i < 1500; i++) big[i] = (uint8_t)i;
         CHECK(zzp_wifi_send(w, router, 0x0800, ip, 20) == XS_OK && zzp_wifi_send(w, bc, 0x0806, arp, 28) == XS_OK, "send");
