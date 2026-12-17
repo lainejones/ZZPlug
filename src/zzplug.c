@@ -40,7 +40,7 @@
 #include "diag.h"
 #include "zzpmsg.h"
 
-static const char ver[] __attribute__((used)) = "$VER: ZZPlug 0.9.8 (17.12.2026)";
+static const char ver[] __attribute__((used)) = "$VER: ZZPlug 0.9.9 (17.12.2026)";
 
 /* libnix gives every stream a 64 KB buffer by default (__BUFSIZE points at
  * the size): 137 KB for the standard streams alone, in a program that

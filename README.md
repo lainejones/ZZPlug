@@ -22,8 +22,8 @@ proxy directly.
 Plug your devices into the A314's Raspberry Pi; no hub is needed. ZZPlug
 talks to the Pi's USB bridge (the `usbhw` service of A314 1.3) directly, in
 place of Poseidon's `a314usb.device`. A TerribleFire TF4060's Pi has the same
-bridge. Tested so far with a mouse on an A1200's clockport A314, and a card
-reader and a WiFi adapter on an A4000's TF4060.
+bridge. Tested so far with a mouse and a WiFi adapter on an A1200's clockport
+A314, and a card reader and a WiFi adapter on an A4000's TF4060.
 
 ## ZZPlugPrefs
 
