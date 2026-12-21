@@ -57,8 +57,8 @@ static FILE *open_w(const char *name)
 #define DRV_PAD   4
 #define DRV_RECORD 5            /* ZZPlug DUMP: an interface nothing drives, read for the record */
 #define MAXDRV    12
-#define TICK_MS   20        /* with a keyboard, mouse, game pad or WiFi adapter: key repeat, reports */
-#define IDLE_MS   100       /* with hubs and storage only: nothing needs the short tick */
+#define TICK_MS   20        /* while a key is held (repeat), with a WiFi adapter, or without working interrupts */
+#define IDLE_MS   100       /* otherwise: reports wake ZZPlug by themselves */
 #define HUB_MS    200       /* a hub's status endpoint: it only says a port changed */
 #define ENV_MS    10000     /* the status file's counters (LIST asks for a fresh one) */
 #define CARD_MS   3000      /* cards in readers */
@@ -105,6 +105,7 @@ static struct MsgPort *inport;
 static struct IOStdReq *inreq;
 static int input_open;
 static int rescan_wanted;
+static int irq_misses, irq_lost;       /* reports found with no interrupt for them; too many: poll */
 static int rec_on, rec_ended;          /* ZZPlug DUMP is recording; the recording ended */
 
 /* ---- USB sticks: one device unit each, kept across rescans by serial ---- */
@@ -734,7 +735,8 @@ static void write_env(void)
         }
     }
     if (MB) {
-        fprintf(f, "  USB interrupts: %lu\n", (unsigned long)mb_irq_count(MB));
+        fprintf(f, "  USB interrupts: %lu%s\n", (unsigned long)mb_irq_count(MB),
+                    irq_lost ? " (some did not come: polling instead)" : "");
         if (MB->fwup_waits)
             fprintf(f, "  paused for ZZFwUpdate: %lu times\n", (unsigned long)MB->fwup_waits);
     }
@@ -819,22 +821,27 @@ static void rec_add(int i, const uint8_t *buf, int len)
     rec_head = (rec_head + 1) % REC_MAX;
 }
 
-static void poll_endpoints(int hubs)
+#define POLL_DEVICES 1
+#define POLL_HUBS    2
+
+/* what: POLL_*. Returns how many completions the ZZ9000's devices (not hubs) had. */
+static int poll_endpoints(int what)
 {
     uint8_t buf[64];
     struct zzp_event ev[ZZP_MAXEVENTS];
     struct zzp_xfer x;
-    int i, r;
+    int i, r, got = 0;
 
     for (i = 0; i < ND; i++) {
         struct drv *d = &D[i];
         if (d->stopped) continue;
-        if (d->kind == DRV_HUB && !hubs) continue;      /* every HUB_MS is enough */
+        if (!(what & (d->kind == DRV_HUB ? POLL_HUBS : POLL_DEVICES))) continue;
         ep_xfer(d, &x, buf, d->maxpkt > sizeof(buf) ? sizeof(buf) : d->maxpkt);
         r = drv_periodic(d, PO_REAP, &x);
         if (r == XS_NAK) { d->naks++; continue; }
         d->last = r;
-        if (r == XS_STALE) { rescan_wanted = 1; return; }
+        if (r == XS_STALE) { rescan_wanted = 1; return got; }
+        if (d->kind != DRV_HUB && zzp_transport_of(&B, &B.dev[d->dev]) == &TM) got++;
         if (r != XS_OK) d->errors++;
         if (r == XS_OK) {
             d->reports++;
@@ -870,6 +877,7 @@ static void poll_endpoints(int hubs)
         }
         if (arm(d) == XS_STALE) rescan_wanted = 1;
     }
+    return got;
 }
 
 /* ---- ZZPlugPrefs' questions (zzpmsg.h) ---- */
@@ -1262,16 +1270,17 @@ static int answer(struct zzp_msg *m)
     return quit;
 }
 
-/* The tick: short while something needs it - a keyboard (key repeat), a mouse
- * or game pad (reports, should the interrupt not come), a recording, a WiFi
- * adapter (its ticks count time). With hubs and storage only, a long one:
- * waking 50 times a second cost an idle 68060 about 2% (0.9.9: 7% in all). */
+/* The tick: short while something counts time in it - a held key (repeat), a
+ * recording, a WiFi adapter - and when the ZZ9000's interrupt does not come
+ * (irq_lost). Otherwise a long one: the ZZ9000 interrupts for every report and
+ * the Pi's replies signal, and waking 50 times a second with a mouse plugged
+ * in cost an idle 68060 about 6% (0.9.10). */
 static int tick_now(void)
 {
     int i;
-    if (rec_on || zzw_count()) return TICK_MS;
+    if (rec_on || irq_lost || zzw_count()) return TICK_MS;
     for (i = 0; i < ND; i++)
-        if (D[i].kind != DRV_HUB) return TICK_MS;
+        if (D[i].kind == DRV_KBD && (D[i].k.repeat_key != 0xff || D[i].k.caps_quiet)) return TICK_MS;
     return IDLE_MS;
 }
 
@@ -1308,7 +1317,8 @@ int zzp_daemon(struct zzp_mailbox *mb, struct zzp_a314link *al, struct zzp_a314 
     struct MsgPort *pub, *tport = NULL;
     struct timerequest *treq = NULL;
     struct zzp_event ev[ZZP_MAXEVENTS];
-    int speed, root_on[ZZP_MAXROOT], r, k, since_root = 0, i, timer_open = 0, usbsig, env_ms = 0, a3_ticks = 0, card_ms = 0, hub_ms = 0, tick = TICK_MS, hubs;
+    int speed, root_on[ZZP_MAXROOT], r, k, since_root = 0, i, timer_open = 0, usbsig, env_ms = 0, a3_ticks = 0, card_ms = 0, hub_ms = 0, tick = TICK_MS, got;
+    ULONG irqs, irqs_before = 0;
     ULONG sig, usbmask, tmask, pubmask, a3mask = 0;
     struct zzp_msg *zm;
     int quit = 0;
@@ -1388,9 +1398,16 @@ int zzp_daemon(struct zzp_mailbox *mb, struct zzp_a314link *al, struct zzp_a314 
         if (quit) break;
         zzd_service();                          /* reads and writes for the sticks */
         wifidev_service();                      /* frames to send over the WiFi */
-        hubs = (sig & usbmask) || hub_ms >= HUB_MS;
-        if (hubs) hub_ms = 0;
-        poll_endpoints(hubs);                   /* on the interrupt, and on every tick as a safety net */
+        irqs = mb ? mb_irq_count(mb) : 0;
+        got = poll_endpoints(POLL_DEVICES);     /* on the interrupt, and on every tick as a safety net */
+        if (got && !(sig & usbmask) && irqs == irqs_before && ++irq_misses >= 3) irq_lost = 1;
+        irqs_before = irqs;
+        /* hubs: every HUB_MS, or when an interrupt was not for a device. The card
+         * raises it again until the report is taken, so it must not be left there. */
+        if (hub_ms >= HUB_MS || ((sig & usbmask) && !got)) {
+            hub_ms = 0;
+            poll_endpoints(POLL_HUBS);
+        }
         if (GetMsg(tport)) {
             for (i = 0; i < ND; i++)
                 if (D[i].kind == DRV_KBD) inject(ev, zzp_kbd_tick(&D[i].k, tick, ev));
@@ -1423,6 +1440,14 @@ int zzp_daemon(struct zzp_mailbox *mb, struct zzp_a314link *al, struct zzp_a314 
                 scan();
                 roots_now(root_on);
             }
+            tick = tick_now();
+            treq->tr_node.io_Command = TR_ADDREQUEST;
+            treq->tr_time.tv_secs = 0;
+            treq->tr_time.tv_micro = tick * 1000UL;
+            SendIO((struct IORequest *)treq);
+        } else if (tick > tick_now()) {         /* a key went down: its repeat needs the short tick now */
+            AbortIO((struct IORequest *)treq);
+            WaitIO((struct IORequest *)treq);
             tick = tick_now();
             treq->tr_node.io_Command = TR_ADDREQUEST;
             treq->tr_time.tv_secs = 0;
