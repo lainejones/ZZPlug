@@ -105,7 +105,7 @@ static struct MsgPort *inport;
 static struct IOStdReq *inreq;
 static int input_open;
 static int rescan_wanted;
-static int irq_misses, irq_lost;       /* reports found with no interrupt for them; too many: poll */
+static int irq_misses, irq_lost;       /* reports in a row with no interrupt for them; too many: poll */
 static int rec_on, rec_ended;          /* ZZPlug DUMP is recording; the recording ended */
 
 /* ---- USB sticks: one device unit each, kept across rescans by serial ---- */
@@ -1400,7 +1400,13 @@ int zzp_daemon(struct zzp_mailbox *mb, struct zzp_a314link *al, struct zzp_a314 
         wifidev_service();                      /* frames to send over the WiFi */
         irqs = mb ? mb_irq_count(mb) : 0;
         got = poll_endpoints(POLL_DEVICES);     /* on the interrupt, and on every tick as a safety net */
-        if (got && !(sig & usbmask) && irqs == irqs_before && ++irq_misses >= 3) irq_lost = 1;
+        /* A report with no interrupt from the start of the last look to the end of
+         * this one (it can arrive, and interrupt, while we look): three in a row
+         * and the interrupt is not to be relied on. */
+        if (got && mb) {
+            if ((sig & usbmask) || mb_irq_count(mb) != irqs_before) irq_misses = 0;
+            else if (++irq_misses >= 3) irq_lost = 1;
+        }
         irqs_before = irqs;
         /* hubs: every HUB_MS, or when an interrupt was not for a device. The card
          * raises it again until the report is taken, so it must not be left there. */
