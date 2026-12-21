@@ -40,7 +40,7 @@
 #include "diag.h"
 #include "zzpmsg.h"
 
-static const char ver[] __attribute__((used)) = "$VER: ZZPlug 0.9.9 (17.12.2026)";
+static const char ver[] __attribute__((used)) = "$VER: ZZPlug 0.9.10 (20.12.2026)";
 
 /* libnix gives every stream a 64 KB buffer by default (__BUFSIZE points at
  * the size): 137 KB for the standard streams alone, in a program that
@@ -101,10 +101,18 @@ static int stop(void)
     return running() ? RETURN_ERROR : RETURN_OK;
 }
 
+static int ask_daemon(UWORD cmd, LONG arg, char *buf, ULONG len, ULONG *out, struct MsgPort *reply);
+
 static int show_running(void)
 {
     char line[256];
-    FILE *f = fopen(ZZP_ENVFILE, "r");
+    FILE *f;
+    struct MsgPort *reply = CreateMsgPort();
+    if (reply) {                                /* the file as it is now, not up to 10 s old */
+        ask_daemon(ZZP_MSG_STATUS, 0, NULL, 0, NULL, reply);
+        DeleteMsgPort(reply);
+    }
+    f = fopen(ZZP_ENVFILE, "r");
     if (!f) { printf("ZZPlug is running\n"); return RETURN_OK; }
     while (fgets(line, sizeof(line), f))
         fputs(line, stdout);
@@ -209,6 +217,7 @@ static int dump(LONG secs, const char *to)
     fprintf(f, "ZZPlug DUMP - %s, Kickstart %d.%d\nRecorded: %s\n", ver + 6,
             SysBase->LibNode.lib_Version, SysBase->SoftVer, line);
     fprintf(f, "Send this file with a report at https://github.com/lainejones/ZZPlug/issues\n\n");
+    ask_daemon(ZZP_MSG_STATUS, 0, NULL, 0, NULL, reply);
     if ((e = fopen(ZZP_ENVFILE, "r"))) {        /* what is plugged in, as LIST VERBOSE shows it */
         while (fgets(line, sizeof(line), e)) fputs(line, f);
         fclose(e);

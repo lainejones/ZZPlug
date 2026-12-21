@@ -57,7 +57,11 @@ static FILE *open_w(const char *name)
 #define DRV_PAD   4
 #define DRV_RECORD 5            /* ZZPlug DUMP: an interface nothing drives, read for the record */
 #define MAXDRV    12
-#define TICK_MS   20
+#define TICK_MS   20        /* with a keyboard, mouse, game pad or WiFi adapter: key repeat, reports */
+#define IDLE_MS   100       /* with hubs and storage only: nothing needs the short tick */
+#define HUB_MS    200       /* a hub's status endpoint: it only says a port changed */
+#define ENV_MS    10000     /* the status file's counters (LIST asks for a fresh one) */
+#define CARD_MS   3000      /* cards in readers */
 #define ROOT_CHECK_MS 500
 
 #define HID_SET_REPORT   0x09
@@ -683,10 +687,13 @@ static void add_drv(int di, int kind, const struct zzp_if *f)
     }
 }
 
+static char env_msg[sizeof(mountmsg)];          /* the remark the status file has now */
+
 static void write_env(void)
 {
     FILE *f = open_w(ZZP_ENVFILE);
     if (!f) return;
+    strcpy(env_msg, mountmsg);
     int i;
     static const char *const kind[] = { "", "mouse", "keyboard", "hub", "game pad", "recording" };
     fprintf(f, "ZZPlug is running");
@@ -812,7 +819,7 @@ static void rec_add(int i, const uint8_t *buf, int len)
     rec_head = (rec_head + 1) % REC_MAX;
 }
 
-static void poll_endpoints(void)
+static void poll_endpoints(int hubs)
 {
     uint8_t buf[64];
     struct zzp_event ev[ZZP_MAXEVENTS];
@@ -822,6 +829,7 @@ static void poll_endpoints(void)
     for (i = 0; i < ND; i++) {
         struct drv *d = &D[i];
         if (d->stopped) continue;
+        if (d->kind == DRV_HUB && !hubs) continue;      /* every HUB_MS is enough */
         ep_xfer(d, &x, buf, d->maxpkt > sizeof(buf) ? sizeof(buf) : d->maxpkt);
         r = drv_periodic(d, PO_REAP, &x);
         if (r == XS_NAK) { d->naks++; continue; }
@@ -1236,6 +1244,9 @@ static int answer(struct zzp_msg *m)
     case ZZP_MSG_WIFI:
         m->rc = (WORD)zzw_msg(m->arg, b.p, b.p ? b.len : 0);
         break;
+    case ZZP_MSG_STATUS:
+        write_env();
+        break;
     case ZZP_MSG_STOP:
         if (stop_refused(why)) {
             m->rc = 1;
@@ -1249,6 +1260,19 @@ static int answer(struct zzp_msg *m)
     }
     ReplyMsg(&m->m);
     return quit;
+}
+
+/* The tick: short while something needs it - a keyboard (key repeat), a mouse
+ * or game pad (reports, should the interrupt not come), a recording, a WiFi
+ * adapter (its ticks count time). With hubs and storage only, a long one:
+ * waking 50 times a second cost an idle 68060 about 2% (0.9.9: 7% in all). */
+static int tick_now(void)
+{
+    int i;
+    if (rec_on || zzw_count()) return TICK_MS;
+    for (i = 0; i < ND; i++)
+        if (D[i].kind != DRV_HUB) return TICK_MS;
+    return IDLE_MS;
 }
 
 static void roots_now(int *root_on)
@@ -1284,7 +1308,7 @@ int zzp_daemon(struct zzp_mailbox *mb, struct zzp_a314link *al, struct zzp_a314 
     struct MsgPort *pub, *tport = NULL;
     struct timerequest *treq = NULL;
     struct zzp_event ev[ZZP_MAXEVENTS];
-    int speed, root_on[ZZP_MAXROOT], r, k, since_root = 0, i, timer_open = 0, usbsig, env_ticks = 0, a3_ticks = 0, card_ticks = 0;
+    int speed, root_on[ZZP_MAXROOT], r, k, since_root = 0, i, timer_open = 0, usbsig, env_ms = 0, a3_ticks = 0, card_ms = 0, hub_ms = 0, tick = TICK_MS, hubs;
     ULONG sig, usbmask, tmask, pubmask, a3mask = 0;
     struct zzp_msg *zm;
     int quit = 0;
@@ -1347,7 +1371,8 @@ int zzp_daemon(struct zzp_mailbox *mb, struct zzp_a314link *al, struct zzp_a314 
 
     treq->tr_node.io_Command = TR_ADDREQUEST;
     treq->tr_time.tv_secs = 0;
-    treq->tr_time.tv_micro = TICK_MS * 1000UL;
+    tick = tick_now();
+    treq->tr_time.tv_micro = tick * 1000UL;
     SendIO((struct IORequest *)treq);
     for (;;) {
         /* the ZZ9000's interrupt, a reply from the Pi, the tick, ZZPlugPrefs, the sticks */
@@ -1363,17 +1388,21 @@ int zzp_daemon(struct zzp_mailbox *mb, struct zzp_a314link *al, struct zzp_a314 
         if (quit) break;
         zzd_service();                          /* reads and writes for the sticks */
         wifidev_service();                      /* frames to send over the WiFi */
-        poll_endpoints();                       /* on the interrupt, and on every tick as a safety net */
+        hubs = (sig & usbmask) || hub_ms >= HUB_MS;
+        if (hubs) hub_ms = 0;
+        poll_endpoints(hubs);                   /* on the interrupt, and on every tick as a safety net */
         if (GetMsg(tport)) {
             for (i = 0; i < ND; i++)
-                if (D[i].kind == DRV_KBD) inject(ev, zzp_kbd_tick(&D[i].k, TICK_MS, ev));
-            since_root += TICK_MS;
-            if (rec_on) rec_ms += TICK_MS;
+                if (D[i].kind == DRV_KBD) inject(ev, zzp_kbd_tick(&D[i].k, tick, ev));
+            since_root += tick;
+            hub_ms += tick;
+            if (rec_on) rec_ms += tick;
             zzw_tick();                         /* WiFi: what the adapter sent (only while it scans) */
             if (since_root >= ROOT_CHECK_MS) {
                 since_root = 0;
-                if (++env_ticks >= 4) { env_ticks = 0; write_env(); }   /* the counters, every 2 s */
-                if (device_ok && ++card_ticks >= 3) { card_ticks = 0; cards_check(); }   /* cards in readers, every 1.5 s */
+                env_ms += ROOT_CHECK_MS; card_ms += ROOT_CHECK_MS;
+                if (device_ok && card_ms >= CARD_MS) { card_ms = 0; cards_check(); }
+                if (env_ms >= ENV_MS || strcmp(mountmsg, env_msg)) { env_ms = 0; write_env(); }
                 if (!A3 && ++a3_ticks >= 10) {  /* a314.device turned up since START? */
                     a3_ticks = 0;
                     if (try_a314(&a3mask)) rescan_wanted = 1;
@@ -1394,9 +1423,10 @@ int zzp_daemon(struct zzp_mailbox *mb, struct zzp_a314link *al, struct zzp_a314 
                 scan();
                 roots_now(root_on);
             }
+            tick = tick_now();
             treq->tr_node.io_Command = TR_ADDREQUEST;
             treq->tr_time.tv_secs = 0;
-            treq->tr_time.tv_micro = TICK_MS * 1000UL;
+            treq->tr_time.tv_micro = tick * 1000UL;
             SendIO((struct IORequest *)treq);
         }
     }

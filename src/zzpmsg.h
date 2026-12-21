@@ -38,6 +38,8 @@
                              *         (WSEC_*)<TAB>BSSID<TAB>name", strongest first;
                              * arg 3 = the saved networks changed (ZZWiFi): read ENV:ZZPlug.wifi again
                              *         and join */
+#define ZZP_MSG_STATUS 8    /* write ENV:ZZPlug.devices now (ZZPlug writes it when something changes and
+                             * every 10 s; LIST wants the counters as they are) */
 
 struct zzp_msg {
     struct Message m;

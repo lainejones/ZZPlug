@@ -200,6 +200,8 @@ void zzw_after_scan(struct zzp_bus *b)
     }
 }
 
+int zzw_count(void) { return NW; }
+
 void zzw_tick(void)
 {
     int k, n;

@@ -13,6 +13,7 @@
 void zzw_after_scan(struct zzp_bus *b);
 void zzw_write(FILE *f);                    /* LIST VERBOSE's lines */
 int  zzw_status(int dev, char *s);          /* appends to the device's few words: 1 = a WiFi adapter */
+int  zzw_count(void);                       /* WiFi adapters here */
 void zzw_tick(void);                        /* every tick: read what the adapters sent while they have something to say */
 int  zzw_msg(long arg, char *buf, unsigned long len);   /* ZZP_MSG_WIFI: the reply's rc */
 #endif
